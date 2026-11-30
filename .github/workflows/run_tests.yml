@@ -52,6 +52,6 @@ jobs:
           BLIND_INDEX_SECRET_KEY: "test-blind-index-secret-key"
 
       - name: Upload coverage reports to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
