@@ -339,7 +339,7 @@ A renamed table or column keeps reading what it stored by declaring the location
 from pydantic_encryption import ColumnLocation
 
 secret: Mapped[bytes] = mapped_column(
-    SQLAlchemyEncryptedValue(row_bound=True, sealed_at=ColumnLocation("users", "secret", schema="app"))
+    SQLAlchemyEncryptedValue(row_bound=True, sealed_at=ColumnLocation(table="users", column="secret", schema_name="app"))
 )
 ```
 

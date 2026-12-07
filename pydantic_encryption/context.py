@@ -1,5 +1,6 @@
-from dataclasses import dataclass
 from typing import Final
+
+from pydantic import BaseModel, ConfigDict
 
 CONTEXT_SEPARATOR: Final[str] = "."
 CONTEXT_ESCAPE: Final[str] = "\\"
@@ -44,18 +45,19 @@ def append_row_key(column_context: bytes, *row_key: str) -> bytes:
     return CONTEXT_SEPARATOR.encode("utf-8").join((column_context, join_context_segments(*row_key)))
 
 
-@dataclass(frozen=True)
-class ColumnLocation:
+class ColumnLocation(BaseModel):
     """A column's schema, table and name, as an encrypted column was sealed under them."""
+
+    model_config = ConfigDict(frozen=True)
 
     table: str
     column: str
-    schema: str | None = None
+    schema_name: str | None = None
 
     def context(self) -> bytes:
         """Return the context a column at this location derives, so a moved column keeps reading it."""
 
-        return derive_column_context(self.table, self.column, schema=self.schema)
+        return derive_column_context(self.table, self.column, schema=self.schema_name)
 
 
 def derive_row_context(table_name: str, column_name: str, *row_key: str, schema: str) -> bytes:

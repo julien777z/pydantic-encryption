@@ -146,7 +146,8 @@ class RenamedRowBoundRecord(RecordBase, DeferredDecryptMixin):
     id: Mapped[str] = mapped_column(String, primary_key=True, default=make_row_key)
     secret: Mapped[str | None] = mapped_column(
         SQLAlchemyEncryptedValue(
-            row_bound=True, sealed_at=ColumnLocation("row_bound_records", "secret", schema="main")
+            row_bound=True,
+            sealed_at=ColumnLocation(table="row_bound_records", column="secret", schema_name="main"),
         ),
         nullable=True,
         default=None,
