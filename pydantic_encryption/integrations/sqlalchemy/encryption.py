@@ -13,15 +13,11 @@ from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.types import ARRAY, TypeEngine
 
 from pydantic_encryption.adapters.registry import configured_encryption_backend
-from pydantic_encryption.context import (
-    append_row_key,
-    derive_column_context,
-    derive_declared_context,
-)
+from pydantic_encryption.context import append_row_key, derive_column_context, derive_declared_context
 from pydantic_encryption.integrations.sqlalchemy.async_bridge import run_async_or_sync
-from pydantic_encryption.models.column_location import ColumnLocation
 from pydantic_encryption.integrations.sqlalchemy.binary import BinaryColumnType, BinaryStorage, ColumnValueT
 from pydantic_encryption.integrations.sqlalchemy.state import sealed_row_key
+from pydantic_encryption.models.column_location import ColumnLocation
 from pydantic_encryption.serialization import (
     EncryptableValue,
     decode_value,
@@ -48,11 +44,13 @@ class ContextBoundType(BinaryColumnType[ColumnValueT]):
                 "each names the one context its ciphertexts bind to."
             )
 
-        self.declared_context: bytes | None = (
-            derive_declared_context(context)
-            if context is not None
-            else sealed_at.context() if sealed_at is not None else None
-        )
+        self.declared_context: bytes | None = None
+
+        if context is not None:
+            self.declared_context = derive_declared_context(context)
+        elif sealed_at is not None:
+            self.declared_context = sealed_at.context()
+
         self.context: bytes | None = self.declared_context
         self.bound_column: str | None = None
 
@@ -127,6 +125,13 @@ class SQLAlchemyEncryptedValue(ContextBoundType[EncryptableValue]):
         sealed_at: ColumnLocation | None = None,
         **kwargs: object,
     ) -> None:
+        if row_bound and sealed_at is not None and not sealed_at.schema_name:
+            raise ValueError(
+                f"Column {sealed_at.table}.{sealed_at.column} binds each row separately, but the location it "
+                "was sealed at names no schema, so a row's context could read the same as a column's or "
+                "another row's in a table that names one. Name the schema it was sealed under."
+            )
+
         super().__init__(context, *args, sealed_at=sealed_at, **kwargs)
         self.row_bound: bool = row_bound
 

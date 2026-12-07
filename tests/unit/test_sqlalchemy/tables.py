@@ -7,13 +7,13 @@ from sqlalchemy import ForeignKey, Integer, String, Uuid, func
 from sqlalchemy.engine.default import DefaultExecutionContext
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
-from pydantic_encryption.models.column_location import ColumnLocation
 from pydantic_encryption.integrations.sqlalchemy import DeferredDecryptMixin
 from pydantic_encryption.integrations.sqlalchemy.blind_index import SQLAlchemyBlindIndexValue
 from pydantic_encryption.integrations.sqlalchemy.encryption import (
     SQLAlchemyEncryptedValue,
     SQLAlchemyPGEncryptedArray,
 )
+from pydantic_encryption.models.column_location import ColumnLocation
 from pydantic_encryption.integrations.sqlalchemy.hashing import SQLAlchemyHashedValue
 from pydantic_encryption.types import BlindIndexMethod
 from tests.models.records import SampleRecord

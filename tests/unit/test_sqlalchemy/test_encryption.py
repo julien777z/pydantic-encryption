@@ -4,12 +4,12 @@ from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from pydantic_encryption.context import derive_column_context, derive_declared_context
-from pydantic_encryption.models.column_location import ColumnLocation
 from pydantic_encryption.integrations.sqlalchemy.encryption import (
     SQLAlchemyEncryptedValue,
     SQLAlchemyPGEncryptedArray,
     encrypted_column_type,
 )
+from pydantic_encryption.models.column_location import ColumnLocation
 from pydantic_encryption.serialization import EncryptableValue
 from pydantic_encryption.types import EncryptedValue
 from tests.unit.test_sqlalchemy.tables import (
@@ -141,6 +141,14 @@ class TestEncryptedColumnTypes:
         with pytest.raises(ValueError, match="not both"):
             SQLAlchemyEncryptedValue(
                 "records.secret", sealed_at=ColumnLocation(table="records", column="secret")
+            )
+
+    def test_row_bound_sealed_location_without_schema_refused(self):
+        """Test that a row-bound column sealed at a location naming no schema raises instead of binding."""
+
+        with pytest.raises(ValueError, match="names no schema"):
+            SQLAlchemyEncryptedValue(
+                row_bound=True, sealed_at=ColumnLocation(table="records", column="secret")
             )
 
     def test_row_bound_column_refuses_one_context(self):
