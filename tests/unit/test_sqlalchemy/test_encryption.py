@@ -9,6 +9,7 @@ from pydantic_encryption.integrations.sqlalchemy.encryption import (
     SQLAlchemyPGEncryptedArray,
     encrypted_column_type,
 )
+from pydantic_encryption.models.column_location import ColumnLocation
 from pydantic_encryption.serialization import EncryptableValue
 from pydantic_encryption.types import EncryptedValue
 from tests.unit.test_sqlalchemy.tables import (
@@ -20,6 +21,8 @@ from tests.unit.test_sqlalchemy.tables import (
     Member,
     Organization,
     PublicEntry,
+    RenamedRowBoundRecord,
+    RowBoundRecord,
 )
 from tests.unit.test_sqlalchemy.utils import column_type_of
 
@@ -112,6 +115,41 @@ class TestEncryptedColumnTypes:
 
         with pytest.raises(ValueError, match="does not encrypt its values"):
             encrypted_column_type(Organization.__table__.c.name)
+
+    def test_sealed_location_keeps_original_context(self):
+        """Test that a column declaring where it was sealed binds as the column at that location did."""
+
+        renamed = column_type_of(RenamedRowBoundRecord.__table__.c.secret, SQLAlchemyEncryptedValue)
+        original = column_type_of(RowBoundRecord.__table__.c.secret, SQLAlchemyEncryptedValue)
+
+        assert renamed.cell_context("row-1") == original.cell_context("row-1")
+
+    def test_array_sealed_location_reaches_elements(self):
+        """Test that an encrypted array declaring its sealed location binds every element there too."""
+
+        column_type = SQLAlchemyPGEncryptedArray(
+            sealed_at=ColumnLocation(table="entries", column="tags", schema_name="archive")
+        )
+        expected = column_type_of(ArchivedEntry.__table__.c.tags, SQLAlchemyPGEncryptedArray).context
+
+        assert column_type.context == expected
+        assert column_type.element_type.context == expected
+
+    def test_context_and_sealed_location_refused_together(self):
+        """Test that a column naming both a context and a sealed location raises instead of picking one."""
+
+        with pytest.raises(ValueError, match="not both"):
+            SQLAlchemyEncryptedValue(
+                "records.secret", sealed_at=ColumnLocation(table="records", column="secret")
+            )
+
+    def test_row_bound_sealed_location_without_schema_refused(self):
+        """Test that a row-bound column sealed at a location naming no schema raises instead of binding."""
+
+        with pytest.raises(ValueError, match="names no schema"):
+            SQLAlchemyEncryptedValue(
+                row_bound=True, sealed_at=ColumnLocation(table="records", column="secret")
+            )
 
     def test_row_bound_column_refuses_one_context(self):
         """Test that asking a row-bound column for a single context raises rather than binding the column."""

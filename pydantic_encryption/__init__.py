@@ -13,6 +13,7 @@ from pydantic_encryption.context import (
     derive_row_context,
 )
 from pydantic_encryption.models import BaseModel, SecureModel
+from pydantic_encryption.models.column_location import ColumnLocation
 from pydantic_encryption.types import (
     BlindIndex,
     BlindIndexMethod,
@@ -81,6 +82,7 @@ __all__ = [
     "derive_row_context",
     "BaseModel",
     "SecureModel",
+    "ColumnLocation",
     "BlindIndex",
     "Encrypted",
     "Hashed",

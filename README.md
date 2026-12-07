@@ -331,7 +331,19 @@ derive_row_context("users", "email", "42", schema="app")   # b"app.users.email.4
 derive_declared_context("draft-payloads")                  # b"\\declared.draft-payloads"
 ```
 
-The context is authenticated but never written into the ciphertext, so it is part of the stored contract: renaming a table or column re-binds what it writes from then on, and values stored under the old name no longer open. A model field binds to the module and qualified name of the class that declares it, so its subclasses and generic parametrizations share one context, and those names are part of the contract in the same way: renaming or moving the declaring class, or redeclaring the field in a subclass, re-binds it.
+The context is authenticated but never written into the ciphertext, so it is part of the stored contract: renaming a table or column re-binds what it writes from then on, and values stored under the old name no longer open, unless the column declares where its values were sealed (below). A model field binds to the module and qualified name of the class that declares it, so its subclasses and generic parametrizations share one context, and those names are part of the contract in the same way: renaming or moving the declaring class, or redeclaring the field in a subclass, re-binds it.
+
+A renamed table or column keeps reading what it stored by declaring the location it was sealed at, with `sealed_at`. Its values, rows included, then keep binding to that location's derived context, for what it reads and what it writes, with no re-encryption:
+
+```python
+from pydantic_encryption import ColumnLocation
+
+secret: Mapped[bytes] = mapped_column(
+    SQLAlchemyEncryptedValue(row_bound=True, sealed_at=ColumnLocation(table="users", column="secret", schema_name="app"))
+)
+```
+
+A column takes either a context name or `sealed_at`, never both.
 
 Pass a context explicitly only where nothing can be derived, such as a value that never reaches a column:
 

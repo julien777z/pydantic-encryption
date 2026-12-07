@@ -13,6 +13,7 @@ from pydantic_encryption.integrations.sqlalchemy.encryption import (
     SQLAlchemyEncryptedValue,
     SQLAlchemyPGEncryptedArray,
 )
+from pydantic_encryption.models.column_location import ColumnLocation
 from pydantic_encryption.integrations.sqlalchemy.hashing import SQLAlchemyHashedValue
 from pydantic_encryption.types import BlindIndexMethod
 from tests.models.records import SampleRecord
@@ -133,6 +134,23 @@ class RowBoundRecord(RecordBase, DeferredDecryptMixin):
     )
     note: Mapped[str | None] = mapped_column(
         SQLAlchemyEncryptedValue(row_bound=True), nullable=True, default=None
+    )
+
+
+class RenamedRowBoundRecord(RecordBase, DeferredDecryptMixin):
+    """Row-bound table renamed after its cells were sealed, so its columns keep their original location."""
+
+    __tablename__ = "renamed_row_bound_records"
+    __table_args__ = {"schema": "main"}
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=make_row_key)
+    secret: Mapped[str | None] = mapped_column(
+        SQLAlchemyEncryptedValue(
+            row_bound=True,
+            sealed_at=ColumnLocation(table="row_bound_records", column="secret", schema_name="main"),
+        ),
+        nullable=True,
+        default=None,
     )
 
 
