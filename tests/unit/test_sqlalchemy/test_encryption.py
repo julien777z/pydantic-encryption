@@ -3,7 +3,8 @@ from sqlalchemy import Column, Integer, MetaData, Table
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from pydantic_encryption.context import ColumnLocation, derive_column_context, derive_declared_context
+from pydantic_encryption.context import derive_column_context, derive_declared_context
+from pydantic_encryption.models.column_location import ColumnLocation
 from pydantic_encryption.integrations.sqlalchemy.encryption import (
     SQLAlchemyEncryptedValue,
     SQLAlchemyPGEncryptedArray,

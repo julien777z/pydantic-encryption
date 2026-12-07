@@ -14,12 +14,12 @@ from sqlalchemy.types import ARRAY, TypeEngine
 
 from pydantic_encryption.adapters.registry import configured_encryption_backend
 from pydantic_encryption.context import (
-    ColumnLocation,
     append_row_key,
     derive_column_context,
     derive_declared_context,
 )
 from pydantic_encryption.integrations.sqlalchemy.async_bridge import run_async_or_sync
+from pydantic_encryption.models.column_location import ColumnLocation
 from pydantic_encryption.integrations.sqlalchemy.binary import BinaryColumnType, BinaryStorage, ColumnValueT
 from pydantic_encryption.integrations.sqlalchemy.state import sealed_row_key
 from pydantic_encryption.serialization import (
