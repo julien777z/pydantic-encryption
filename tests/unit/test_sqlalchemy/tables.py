@@ -7,6 +7,7 @@ from sqlalchemy import ForeignKey, Integer, String, Uuid, func
 from sqlalchemy.engine.default import DefaultExecutionContext
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from pydantic_encryption.context import ColumnLocation
 from pydantic_encryption.integrations.sqlalchemy import DeferredDecryptMixin
 from pydantic_encryption.integrations.sqlalchemy.blind_index import SQLAlchemyBlindIndexValue
 from pydantic_encryption.integrations.sqlalchemy.encryption import (
@@ -133,6 +134,22 @@ class RowBoundRecord(RecordBase, DeferredDecryptMixin):
     )
     note: Mapped[str | None] = mapped_column(
         SQLAlchemyEncryptedValue(row_bound=True), nullable=True, default=None
+    )
+
+
+class RenamedRowBoundRecord(RecordBase, DeferredDecryptMixin):
+    """Row-bound table renamed after its cells were sealed, so its columns keep their original location."""
+
+    __tablename__ = "renamed_row_bound_records"
+    __table_args__ = {"schema": "main"}
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=make_row_key)
+    secret: Mapped[str | None] = mapped_column(
+        SQLAlchemyEncryptedValue(
+            row_bound=True, sealed_at=ColumnLocation("row_bound_records", "secret", schema="main")
+        ),
+        nullable=True,
+        default=None,
     )
 
 

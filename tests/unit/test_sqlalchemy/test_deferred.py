@@ -44,6 +44,7 @@ from tests.unit.test_sqlalchemy.tables import (
     PlainSecretRow,
     RecordBase,
     RenamedColumnRow,
+    RenamedRowBoundRecord,
     RowBoundRecord,
     SecretRow,
     ServerKeyedRow,
@@ -153,6 +154,22 @@ class TestDeferredDecryptMixin:
         assert isinstance(cell, EncryptedValue)
         assert decode_value(column_type.decrypt_cell(cell, context=context)) == "secret data"
         assert sqlite_session.execute(select(RowBoundRecord)).scalar_one().secret == "secret data"
+
+    def test_renamed_table_cell_opens_at_sealed_location(self, sqlite_session: Session):
+        """Test that a renamed table's row-bound cell is sealed and read under the location it declares."""
+
+        record = RenamedRowBoundRecord(secret="secret data")
+        sqlite_session.add(record)
+        sqlite_session.commit()
+        sqlite_session.refresh(record)
+
+        cell = read_raw_cell(record, "secret")
+        context = derive_row_context("row_bound_records", "secret", record.id, schema="main")
+        column_type = column_type_of(RowBoundRecord.__table__.c.secret, SQLAlchemyEncryptedValue)
+        sqlite_session.expunge_all()
+
+        assert decode_value(column_type.decrypt_cell(cell, context=context)) == "secret data"
+        assert sqlite_session.execute(select(RenamedRowBoundRecord)).scalar_one().secret == "secret data"
 
     def test_ciphertext_moved_to_another_row_refused(self, sqlite_session: Session):
         """Test that a cell carrying another row's ciphertext raises instead of decrypting."""

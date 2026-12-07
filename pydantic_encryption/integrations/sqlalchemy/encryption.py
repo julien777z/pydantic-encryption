@@ -13,7 +13,12 @@ from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.types import ARRAY, TypeEngine
 
 from pydantic_encryption.adapters.registry import configured_encryption_backend
-from pydantic_encryption.context import append_row_key, derive_column_context, derive_declared_context
+from pydantic_encryption.context import (
+    ColumnLocation,
+    append_row_key,
+    derive_column_context,
+    derive_declared_context,
+)
 from pydantic_encryption.integrations.sqlalchemy.async_bridge import run_async_or_sync
 from pydantic_encryption.integrations.sqlalchemy.binary import BinaryColumnType, BinaryStorage, ColumnValueT
 from pydantic_encryption.integrations.sqlalchemy.state import sealed_row_key
@@ -28,10 +33,25 @@ from pydantic_encryption.types import EncryptedValue
 class ContextBoundType(BinaryColumnType[ColumnValueT]):
     """Column type that binds its ciphertexts to the table and column it is attached to."""
 
-    def __init__(self, context: str | bytes | None = None, *args: object, **kwargs: object) -> None:
+    def __init__(
+        self,
+        context: str | bytes | None = None,
+        *args: object,
+        sealed_at: ColumnLocation | None = None,
+        **kwargs: object,
+    ) -> None:
         super().__init__(*args, **kwargs)
+
+        if context is not None and sealed_at is not None:
+            raise ValueError(
+                "Declare either a context name or the location the column was sealed at, not both: "
+                "each names the one context its ciphertexts bind to."
+            )
+
         self.declared_context: bytes | None = (
-            derive_declared_context(context) if context is not None else None
+            derive_declared_context(context)
+            if context is not None
+            else sealed_at.context() if sealed_at is not None else None
         )
         self.context: bytes | None = self.declared_context
         self.bound_column: str | None = None
@@ -45,7 +65,7 @@ class ContextBoundType(BinaryColumnType[ColumnValueT]):
         parent._on_table_attach(self.bind_table)
 
     def bind_table(self, column: Column[ColumnValueT], table: Table) -> None:
-        """Derive the context from the column this type is attached to, unless one was declared."""
+        """Derive the context from the column this type is attached to, unless one was declared or located."""
 
         attached = f"{table.fullname}.{column.name}"
 
@@ -100,9 +120,14 @@ class SQLAlchemyEncryptedValue(ContextBoundType[EncryptableValue]):
     deferred: bool = False
 
     def __init__(
-        self, context: str | bytes | None = None, row_bound: bool = False, *args: object, **kwargs: object
+        self,
+        context: str | bytes | None = None,
+        row_bound: bool = False,
+        *args: object,
+        sealed_at: ColumnLocation | None = None,
+        **kwargs: object,
     ) -> None:
-        super().__init__(context, *args, **kwargs)
+        super().__init__(context, *args, sealed_at=sealed_at, **kwargs)
         self.row_bound: bool = row_bound
 
     def bind_table(self, column: Column[EncryptableValue], table: Table) -> None:
@@ -216,9 +241,11 @@ class SQLAlchemyPGEncryptedArray(ContextBoundType[list[EncryptableValue | None]]
     cache_ok: bool | None = True
     impl: TypeEngine[Sequence[bytes]] | type[TypeEngine[Sequence[bytes]]] = ARRAY(BinaryStorage())
 
-    def __init__(self, context: str | bytes | None = None) -> None:
-        super().__init__(context)
-        self.element_type: SQLAlchemyEncryptedValue = SQLAlchemyEncryptedValue(context)
+    def __init__(
+        self, context: str | bytes | None = None, *, sealed_at: ColumnLocation | None = None
+    ) -> None:
+        super().__init__(context, sealed_at=sealed_at)
+        self.element_type: SQLAlchemyEncryptedValue = SQLAlchemyEncryptedValue(context, sealed_at=sealed_at)
 
     def bind_table(self, column: Column[list[EncryptableValue | None]], table: Table) -> None:
         """Bind every element of this array to the context the column itself is bound to."""

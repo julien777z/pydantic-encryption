@@ -7,6 +7,7 @@ from pydantic_encryption.adapters.encryption.fernet import FernetAdapter
 from pydantic_encryption.adapters.hashing.argon2 import Argon2Adapter
 from pydantic_encryption.config import settings
 from pydantic_encryption.context import (
+    ColumnLocation,
     derive_column_context,
     derive_declared_context,
     derive_field_context,
@@ -75,6 +76,7 @@ def __getattr__(name: str) -> object:
 
 __all__ = [
     "settings",
+    "ColumnLocation",
     "derive_column_context",
     "derive_declared_context",
     "derive_field_context",
