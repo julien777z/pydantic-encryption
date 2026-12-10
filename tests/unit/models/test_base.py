@@ -295,6 +295,25 @@ class TestSecureModel:
         assert all(isinstance(field, AnnotatedFieldInfo) for field in fields.values())
         assert all(field.matched_metadata == (Encrypted,) for field in fields.values())
 
+    async def test_construction_looks_up_each_annotation_once(self, monkeypatch: pytest.MonkeyPatch):
+        """Test that sealing a new model looks up each kind of annotated field once."""
+
+        requested: list[tuple[object, ...]] = []
+        get_annotated_fields = BaseModel.get_annotated_fields
+
+        def _counting_lookup(model: BaseModel, *annotations: object) -> dict[str, AnnotatedFieldInfo]:
+            """Record each lookup before delegating to the real one."""
+
+            requested.append(annotations)
+
+            return get_annotated_fields(model, *annotations)
+
+        monkeypatch.setattr(BaseModel, "get_annotated_fields", _counting_lookup)
+
+        MixedRecord(name="sample name", secret="secret data", password="secret", lookup_index="sample")
+
+        assert requested == [(Encrypted,), (Hashed,), (BlindIndex,)]
+
     @pytest.mark.parametrize(
         ("record", "data", "phase", "expected_type"),
         [
