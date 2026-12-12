@@ -134,9 +134,6 @@ class SecureModel(SuperModelMixin):
     ) -> tuple[type[EncryptionAdapter], str | None, dict[str, object]] | None:
         """Resolve encryption backend/key and collect field values."""
 
-        if not self.pending_encryption_fields:
-            return None
-
         fields = self.nonempty_field_values(self.pending_encryption_fields)
 
         if not fields:
@@ -149,9 +146,6 @@ class SecureModel(SuperModelMixin):
 
     def collect_hash_fields(self) -> dict[str, str | bytes] | None:
         """Collect non-``None`` values for fields annotated with ``Hashed``."""
-
-        if not self.pending_hash_fields:
-            return None
 
         fields = self.text_field_values(self.nonempty_field_values(self.pending_hash_fields))
 
