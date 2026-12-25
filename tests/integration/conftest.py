@@ -1,13 +1,33 @@
 from collections.abc import AsyncIterator, Callable, Iterator
 
 import pytest
-from pytest_docker.plugin import Services
+from pytest_docker.plugin import DockerComposeExecutor, Services
 from sqlalchemy import Engine, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
 from tests.integration.database.tables import Base, Record
+
+
+@pytest.fixture(scope="session")
+def docker_cleanup() -> list[str]:
+    """Leave removing the stack to the project name's fixture."""
+
+    return []
+
+
+@pytest.fixture(scope="session")
+def docker_compose_project_name(
+    docker_compose_command: str, docker_compose_file: str, docker_compose_project_name: str
+) -> Iterator[str]:
+    """Name the stack, removing it even when the run stops while it is starting."""
+
+    yield docker_compose_project_name
+
+    DockerComposeExecutor(docker_compose_command, docker_compose_file, docker_compose_project_name).execute(
+        "down -v"
+    )
 
 
 @pytest.fixture(scope="session")

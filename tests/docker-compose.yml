@@ -6,7 +6,7 @@ services:
       POSTGRES_PASSWORD: admin123
       POSTGRES_DB: pydantic_encryption
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: ["CMD", "pg_isready", "--host", "127.0.0.1", "--username", "admin", "--dbname", "pydantic_encryption"]
       interval: 1s
