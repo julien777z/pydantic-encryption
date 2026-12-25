@@ -45,8 +45,8 @@ class User(BaseModel):
 
 user = User(name="John Doe", address="123 Main St", joined_on=date(2026, 1, 2), password="secret123")
 
-print(user.name)      # "John Doe"
-print(repr(user.address))  # <EncryptedValue: ... bytes>
+print(user.name)           # "John Doe"
+print(repr(user.address))  # <EncryptedValue: 120 bytes>
 print(user.password)       # argon2 hash bytes
 
 user.decrypt_data()
@@ -58,7 +58,7 @@ print(user.joined_on)  # datetime.date(2026, 1, 2)
 
 ## Configuration
 
-Set the encryption method via environment variable. There is no default — it must be set explicitly to use `Encrypted` fields.
+Set the encryption method via environment variable. There is no default — it must be set explicitly to use `Encrypted` fields. Each setting comes from the environment, else from `.env.local`, else from `.env` in the working directory.
 
 ```bash
 ENCRYPTION_METHOD=aws      # AWS KMS (requires AWS_KMS_KEY_ARN, AWS_KMS_REGION, etc.)
@@ -75,8 +75,6 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 ENCRYPTION_METHOD=fernet
 ENCRYPTION_KEY=your_generated_key
 ```
-
-Settings are read from the environment, then from `.env.local`, then from `.env` in the working directory.
 
 `ENCRYPTION_KEY` is the root key, and must be a Fernet key such as the command above prints: any other value is refused when a value is sealed or opened. Each context's key is derived from it with HKDF-SHA256, so one key covers every column and a token still only opens under the context it was sealed for.
 
@@ -134,7 +132,7 @@ class SpecialUser(
     email: Annotated[bytes, Encrypted]
 ```
 
-Supported kwargs: `encryption_method`, `encryption_key`, `blind_index_key`. Falls back to env vars if not set, and a blank value is refused. A Fernet `encryption_key` is a Fernet key, like `ENCRYPTION_KEY`. AWS KMS seals under the configured key ARN, so a model using it, or inheriting it, takes no `encryption_key`.
+Supported kwargs: `encryption_method`, `encryption_key`, `blind_index_key`. Falls back to env vars if not set, and a blank value is refused. A Fernet `encryption_key` is a Fernet key, like `ENCRYPTION_KEY`. AWS KMS seals under the configured key ARN, so a model that uses it cannot declare or inherit an `encryption_key`.
 
 ## Supported Types
 
@@ -493,7 +491,7 @@ To implement a new backend instead of replacing the per-model path, subclass `En
 ```bash
 pip install -e ".[dev,all]"   # install with the development and optional dependencies
 pytest -v                     # run the tests
-black . && isort .            # format
+black . && isort .            # format and sort imports
 pyright                       # check types
 ```
 
