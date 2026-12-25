@@ -49,25 +49,6 @@ NO_SQLALCHEMY_SCRIPT: Final[str] = textwrap.dedent("""
     assert "sqlalchemy" not in sys.modules
     """)
 
-TERMINATED_RUN_MODULE: Final[str] = textwrap.dedent("""
-    import os
-    import signal
-
-    import pytest
-
-
-    @pytest.fixture(scope="session")
-    def resource():
-        yield
-
-        os.kill(os.getpid(), signal.SIGTERM)
-        print("resource removed")
-
-
-    def test_terminated(resource):
-        os.kill(os.getpid(), signal.SIGTERM)
-    """)
-
 BLOCKED_SQLALCHEMY_IMPORT_SCRIPT: Final[str] = textwrap.dedent("""
     import importlib
     import sys
