@@ -49,23 +49,43 @@ NO_SQLALCHEMY_SCRIPT: Final[str] = textwrap.dedent("""
     assert "sqlalchemy" not in sys.modules
     """)
 
-TERMINATED_RUN_MODULE: Final[str] = textwrap.dedent("""
+STOPPED_RUN_MODULE: Final[str] = textwrap.dedent("""
     import os
     import signal
 
     import pytest
 
+    from tests.stop_signals import ignore_stop_signals
 
-    @pytest.fixture(scope="session")
-    def resource():
-        yield
+    STOPS_AT = "{stops_at}"
 
-        os.kill(os.getpid(), signal.SIGTERM)
+
+    def stop_at(point):
+        if point == STOPS_AT:
+            os.kill(os.getpid(), signal.{stop_signal})
+
+
+    def remove():
+        ignore_stop_signals()
+        stop_at("removal")
+        os.kill(os.getpid(), signal.{stop_signal})
         print("resource removed")
 
 
-    def test_terminated(resource):
-        os.kill(os.getpid(), signal.SIGTERM)
+    @pytest.fixture(scope="session")
+    def resource(pytestconfig):
+        pytestconfig.add_cleanup(remove)
+
+
+    @pytest.fixture(scope="session")
+    def dependent(resource):
+        yield
+
+        stop_at("teardown")
+
+
+    def test_stopped(dependent):
+        stop_at("test")
     """)
 
 BLOCKED_SQLALCHEMY_IMPORT_SCRIPT: Final[str] = textwrap.dedent("""

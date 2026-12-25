@@ -1,44 +1,52 @@
-import signal
 from collections.abc import AsyncIterator, Callable, Iterator
 from fcntl import LOCK_EX, flock
 from pathlib import Path
+from subprocess import run
 from tempfile import gettempdir
 from typing import Final
 
 import pytest
-from pytest_docker.plugin import DockerComposeExecutor, Services
+from pytest_docker.plugin import Services
 from sqlalchemy import Engine, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
 from tests.integration.database.tables import Base, Record
+from tests.stop_signals import ignore_stop_signals
 
 STACK_NAME: Final[str] = "pydantic-encryption-tests"
 STACK_LOCK_PATH: Final[Path] = Path(gettempdir()) / f"{STACK_NAME}.lock"
 
 
+def remove_stack() -> None:
+    """Remove the test stack, out of reach of the signals that stop the run."""
+
+    ignore_stop_signals()
+
+    run(["docker", "compose", "-p", STACK_NAME, "down", "-v"], check=True, start_new_session=True)
+
+
 @pytest.fixture(scope="session")
 def docker_cleanup() -> list[str]:
-    """Leave removing the stack to the project name's fixture."""
+    """Leave removing the stack to the run's own cleanup."""
 
     return []
 
 
 @pytest.fixture(scope="session")
-def docker_compose_project_name(docker_compose_command: str, docker_compose_file: str) -> Iterator[str]:
-    """Hold the one test stack for this run, removing what a killed run left and what this one starts."""
+def docker_compose_project_name(pytestconfig: pytest.Config) -> str:
+    """Name the one test stack, held for this run and removed however the run ends."""
 
-    stack = DockerComposeExecutor(docker_compose_command, docker_compose_file, STACK_NAME)
+    lock = STACK_LOCK_PATH.open("w")
+    pytestconfig.add_cleanup(lock.close)
 
-    with STACK_LOCK_PATH.open("w") as lock:
-        flock(lock, LOCK_EX)
-        stack.execute("down -v")
+    flock(lock, LOCK_EX)
 
-        yield STACK_NAME
+    pytestconfig.add_cleanup(remove_stack)
+    run(["docker", "compose", "-p", STACK_NAME, "down", "-v"], check=True)
 
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        stack.execute("down -v")
+    return STACK_NAME
 
 
 @pytest.fixture(scope="session")

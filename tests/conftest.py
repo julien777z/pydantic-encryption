@@ -2,7 +2,6 @@ import signal
 from collections import OrderedDict
 from collections.abc import Iterator
 from pathlib import Path
-from types import FrameType
 
 import pytest
 from botocore.exceptions import ClientError
@@ -23,20 +22,14 @@ from tests.models.kms import (
     ObservedLock,
 )
 from tests.models.records import SampleRecord
-
-
-def interrupt_on_terminate(signum: int, frame: FrameType | None) -> None:
-    """Stop the run as an interrupt does, ignoring repeated signals while fixtures tear down."""
-
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-
-    raise KeyboardInterrupt
+from tests.stop_signals import STOP_SIGNALS, interrupt_once
 
 
 def pytest_sessionstart() -> None:
-    """Tear fixtures down when the run is terminated."""
+    """Interrupt the run, so that it cleans up, on the first signal asking it to stop."""
 
-    signal.signal(signal.SIGTERM, interrupt_on_terminate)
+    for stop_signal in STOP_SIGNALS:
+        signal.signal(stop_signal, interrupt_once)
 
 
 @pytest.fixture(autouse=True)
