@@ -15,9 +15,11 @@ STOPPED_RUN_MODULE: Final[str] = textwrap.dedent("""
 
     import pytest
 
-    from tests.integration.stop_signals import ignore_stop_signals, interrupt_on_stop_signals
+    from tests.integration.stop_signals import hold_stop_signals, ignore_stop_signals, interrupt_on_stop_signals
 
     STOPS_AT = "{stops_at}"
+
+    signal.signal(signal.{stop_signal}, signal.SIG_DFL)
 
 
     def stop_at(point):
@@ -36,6 +38,10 @@ STOPPED_RUN_MODULE: Final[str] = textwrap.dedent("""
     def resource(pytestconfig):
         interrupt_on_stop_signals()
         pytestconfig.add_cleanup(remove)
+
+        with hold_stop_signals():
+            stop_at("creation")
+            print("resource created")
 
 
     @pytest.fixture(scope="session")
@@ -57,11 +63,12 @@ class TestStopSignals:
     @pytest.mark.parametrize(
         ("stops_at", "exit_code"),
         [
+            ("creation", pytest.ExitCode.INTERRUPTED),
             ("test", pytest.ExitCode.INTERRUPTED),
             ("teardown", pytest.ExitCode.INTERRUPTED),
             ("removal", pytest.ExitCode.OK),
         ],
-        ids=["test", "teardown", "removal"],
+        ids=["creation", "test", "teardown", "removal"],
     )
     def test_stopped_run_cleans_up(
         self,
@@ -71,7 +78,7 @@ class TestStopSignals:
         stops_at: str,
         exit_code: pytest.ExitCode,
     ):
-        """Test that a run stops on the first signal, and cleans up though signals keep arriving."""
+        """Test that a run stops on the first signal once its resource exists, and removes it."""
 
         module = tmp_path / "test_stopped.py"
         module.write_text(STOPPED_RUN_MODULE.format(stop_signal=stop_signal.name, stops_at=stops_at))
@@ -85,4 +92,5 @@ class TestStopSignals:
         )
 
         assert result.returncode == exit_code, result.stdout + result.stderr
+        assert "resource created" in result.stdout
         assert "resource removed" in result.stdout
