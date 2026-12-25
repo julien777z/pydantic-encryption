@@ -2,7 +2,6 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from fcntl import LOCK_EX, flock
 from pathlib import Path
 from subprocess import run
-from tempfile import gettempdir
 from typing import Final
 
 import pytest
@@ -13,18 +12,24 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
 from tests.integration.database.tables import Base, Record
-from tests.stop_signals import ignore_stop_signals
+from tests.integration.stop_signals import hold_stop_signals, ignore_stop_signals, interrupt_on_stop_signals
 
 STACK_NAME: Final[str] = "pydantic-encryption-tests"
-STACK_LOCK_PATH: Final[Path] = Path(gettempdir()) / f"{STACK_NAME}.lock"
+STACK_LOCK_PATH: Final[Path] = Path("/tmp") / f"{STACK_NAME}.lock"
+
+
+def run_compose(*arguments: str) -> None:
+    """Run a Compose command on the test stack."""
+
+    run(["docker", "compose", "-p", STACK_NAME, *arguments], check=True, start_new_session=True)
 
 
 def remove_stack() -> None:
-    """Remove the test stack, out of reach of the signals that stop the run."""
+    """Remove the test stack."""
 
     ignore_stop_signals()
 
-    run(["docker", "compose", "-p", STACK_NAME, "down", "-v"], check=True, start_new_session=True)
+    run_compose("down", "-v")
 
 
 @pytest.fixture(scope="session")
@@ -35,16 +40,22 @@ def docker_cleanup() -> list[str]:
 
 
 @pytest.fixture(scope="session")
-def docker_compose_project_name(pytestconfig: pytest.Config) -> str:
-    """Name the one test stack, held for this run and removed however the run ends."""
+def docker_compose_project_name(pytestconfig: pytest.Config, docker_compose_file: str) -> str:
+    """Name the test stack this run holds."""
 
     lock = STACK_LOCK_PATH.open("w")
     pytestconfig.add_cleanup(lock.close)
 
     flock(lock, LOCK_EX)
 
+    interrupt_on_stop_signals()
     pytestconfig.add_cleanup(remove_stack)
-    run(["docker", "compose", "-p", STACK_NAME, "down", "-v"], check=True)
+
+    run_compose("down", "-v")
+    run_compose("-f", docker_compose_file, "pull", "--policy", "missing")
+
+    with hold_stop_signals():
+        run_compose("-f", docker_compose_file, "create")
 
     return STACK_NAME
 

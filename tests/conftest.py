@@ -1,4 +1,3 @@
-import signal
 from collections import OrderedDict
 from collections.abc import Iterator
 from pathlib import Path
@@ -22,14 +21,6 @@ from tests.models.kms import (
     ObservedLock,
 )
 from tests.models.records import SampleRecord
-from tests.stop_signals import STOP_SIGNALS, interrupt_once
-
-
-def pytest_sessionstart() -> None:
-    """Interrupt the run, so that it cleans up, on the first signal asking it to stop."""
-
-    for stop_signal in STOP_SIGNALS:
-        signal.signal(stop_signal, interrupt_once)
 
 
 @pytest.fixture(autouse=True)
