@@ -3,12 +3,17 @@ from typing import TypeVar
 from weakref import WeakSet
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import instance_state
 from sqlalchemy.sql.elements import KeyedColumnElement
 
 from pydantic_encryption.adapters.registry import configured_encryption_backend
-from pydantic_encryption.integrations.sqlalchemy.bulk import collect_encrypted_cells
+from pydantic_encryption.integrations.sqlalchemy.bulk import collect_deferred_cells
 from pydantic_encryption.integrations.sqlalchemy.encryption import SQLAlchemyEncryptedValue
-from pydantic_encryption.integrations.sqlalchemy.state import PENDING_DECRYPT_KEY, read_raw_cell
+from pydantic_encryption.integrations.sqlalchemy.state import (
+    PENDING_DECRYPT_KEY,
+    PendingBucket,
+    read_raw_cell,
+)
 from pydantic_encryption.serialization import EncryptableValue
 from pydantic_encryption.types import EncryptedValue
 
@@ -21,13 +26,15 @@ class RecordingAsyncSession(AsyncSession):
     def __init__(
         self, in_transaction: bool, pending: list[object], watched: tuple[object, str] | None = None
     ) -> None:
-        super().__init__()
+        """Hold the pending rows and start from the given transaction state."""
 
-        bucket: defaultdict[type[object], WeakSet[object]] = defaultdict(WeakSet)
+        super().__init__(expire_on_commit=False)
+
+        bucket: PendingBucket = defaultdict(WeakSet)
 
         for row in pending:
             self.add(row)
-            bucket[type(row)].add(row)
+            bucket[type(row)].add(instance_state(row))
 
         self.info[PENDING_DECRYPT_KEY] = bucket
         self.open_transaction = in_transaction
@@ -82,11 +89,7 @@ def encrypt_unknown_format(context: bytes) -> EncryptedValue:
     return configured_encryption_backend().encrypt("v999:str:sample", associated_data=context)
 
 
-def collected_cells(entities: object) -> dict[tuple[type[object], str], list[object]]:
-    """Return the deferred encrypted cells the bulk walk collects from the given entities."""
+def collected_cells(entities: object) -> list[tuple[type[object], str]]:
+    """Return the class and column of every deferred cell the bulk walk collects from the given entities."""
 
-    collected: dict[tuple[type[object], str], list[object]] = {}
-
-    collect_encrypted_cells(entities, collected, set())
-
-    return collected
+    return [(type(cell.row), cell.column_key) for cell in collect_deferred_cells(entities)]

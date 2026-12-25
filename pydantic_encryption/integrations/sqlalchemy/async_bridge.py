@@ -1,8 +1,8 @@
 from collections.abc import Callable, Coroutine
 from typing import Never, ParamSpec, TypeVar
 
-from sqlalchemy.exc import MissingGreenlet
 from sqlalchemy.util import await_only
+from sqlalchemy.util.concurrency import in_greenlet
 
 P = ParamSpec("P")
 T = TypeVar("T")
@@ -14,12 +14,9 @@ def run_async_or_sync(
     *args: P.args,
     **kwargs: P.kwargs,
 ) -> T:
-    """Call ``async_fn`` via SQLAlchemy's greenlet bridge; fall back to ``sync_fn`` outside one."""
+    """Call ``async_fn`` through SQLAlchemy's greenlet bridge, or ``sync_fn`` outside a greenlet."""
 
-    coro = async_fn(*args, **kwargs)
-    try:
-        return await_only(coro)
-    except MissingGreenlet:
-        coro.close()
+    if in_greenlet():
+        return await_only(async_fn(*args, **kwargs))
 
-        return sync_fn(*args, **kwargs)
+    return sync_fn(*args, **kwargs)

@@ -3,8 +3,6 @@ import struct
 import pytest
 from cryptography.exceptions import InvalidTag
 
-pytest.importorskip("boto3")
-
 from pydantic_encryption.adapters.encryption.aws import (
     CIPHERTEXT_MAGIC,
     CIPHERTEXT_VERSION,
@@ -20,7 +18,6 @@ from tests.models.kms import KMS_DECRYPT_KEY_ARN, KMS_KEY_ARN, FakeSyncKMSClient
 from tests.unit.utils import ASYNC_PATHS, call_path
 
 
-@pytest.mark.asyncio
 @ASYNC_PATHS
 class TestEnvelope:
     """Test the AWS KMS envelope: its format, its context binding and the key each half names."""
@@ -48,10 +45,8 @@ class TestEnvelope:
             == plaintext
         )
 
-    async def test_text_ciphertext_opens_byte_for_byte(
-        self, fake_sync_kms: FakeSyncKMSClient, asynchronous: bool
-    ):
-        """Test that a ciphertext passed as latin-1 text opens like its bytes."""
+    async def test_text_ciphertext_refused(self, fake_sync_kms: FakeSyncKMSClient, asynchronous: bool):
+        """Test that a ciphertext passed as text is refused, since an envelope is binary."""
 
         sealed = await call_path(
             asynchronous,
@@ -61,7 +56,7 @@ class TestEnvelope:
             associated_data=SEALED_CONTEXT,
         )
 
-        assert (
+        with pytest.raises(TypeError, match="must be bytes, not str"):
             await call_path(
                 asynchronous,
                 AWSAdapter.decrypt,
@@ -69,8 +64,31 @@ class TestEnvelope:
                 bytes(sealed).decode("latin-1"),
                 associated_data=SEALED_CONTEXT,
             )
-            == "secret data"
-        )
+
+    async def test_model_key_refused(self, fake_sync_kms: FakeSyncKMSClient, asynchronous: bool):
+        """Test that sealing or opening with a key KMS cannot use raises instead of ignoring it."""
+
+        with pytest.raises(ValueError, match="cannot use an encryption_key"):
+            await call_path(
+                asynchronous,
+                AWSAdapter.encrypt,
+                AWSAdapter.async_encrypt,
+                "secret data",
+                key="sample-model-key",
+                associated_data=SEALED_CONTEXT,
+            )
+
+        with pytest.raises(ValueError, match="cannot use an encryption_key"):
+            await call_path(
+                asynchronous,
+                AWSAdapter.decrypt,
+                AWSAdapter.async_decrypt,
+                b"sealed",
+                key="sample-model-key",
+                associated_data=SEALED_CONTEXT,
+            )
+
+        assert fake_sync_kms.generate_calls == []
 
     async def test_header_names_format_and_version(
         self, fake_sync_kms: FakeSyncKMSClient, asynchronous: bool
@@ -172,20 +190,19 @@ class TestEnvelope:
         [
             (KMS_KEY_ARN, None, KMS_KEY_ARN),
             (KMS_KEY_ARN, KMS_DECRYPT_KEY_ARN, KMS_DECRYPT_KEY_ARN),
-            (None, None, None),
         ],
-        ids=["shared-key", "decrypt-key", "unscoped"],
+        ids=["shared-key", "decrypt-key"],
     )
     async def test_unwrap_names_configured_key(
         self,
         fake_sync_kms: FakeSyncKMSClient,
         monkeypatch: pytest.MonkeyPatch,
         asynchronous: bool,
-        key_arn: str | None,
+        key_arn: str,
         decrypt_key_arn: str | None,
-        expected_key_id: str | None,
+        expected_key_id: str,
     ):
-        """Test that an unwrap names the decrypt key, else the shared key, else none for KMS to read."""
+        """Test that an unwrap names the decrypt key, else the shared key."""
 
         sealed = await call_path(
             asynchronous,
@@ -208,7 +225,28 @@ class TestEnvelope:
             )
             == "secret data"
         )
-        assert fake_sync_kms.decrypt_calls[-1].get("KeyId") == expected_key_id
+
+        assert fake_sync_kms.decrypt_calls[-1]["KeyId"] == expected_key_id
+
+    async def test_unwrap_without_key_arn_refused(
+        self, fake_sync_kms: FakeSyncKMSClient, monkeypatch: pytest.MonkeyPatch, asynchronous: bool
+    ):
+        """Test that opening a value with no key ARN configured raises before reaching KMS."""
+
+        sealed = AWSAdapter.encrypt("secret data", associated_data=SEALED_CONTEXT)
+
+        monkeypatch.setattr(settings, "AWS_KMS_KEY_ARN", None)
+
+        with pytest.raises(ValueError, match="AWS_KMS_DECRYPT_KEY_ARN"):
+            await call_path(
+                asynchronous,
+                AWSAdapter.decrypt,
+                AWSAdapter.async_decrypt,
+                sealed,
+                associated_data=SEALED_CONTEXT,
+            )
+
+        assert fake_sync_kms.decrypt_calls == []
 
     async def test_decrypt_only_configuration_refuses_sealing(
         self, fake_sync_kms: FakeSyncKMSClient, monkeypatch: pytest.MonkeyPatch, asynchronous: bool

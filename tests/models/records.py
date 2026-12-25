@@ -1,7 +1,8 @@
 from datetime import date
-from typing import Annotated, Generic, TypeVar
+from typing import Annotated, Generic, Self, TypeVar
 
-from pydantic import Field
+from pydantic import BaseModel as PydanticBaseModel
+from pydantic import Field, model_validator
 
 from pydantic_encryption import BaseModel, BlindIndex, BlindIndexMethod, Encrypted, Hashed
 
@@ -145,3 +146,47 @@ class DeclaredIndexRecord(BaseModel, blind_index_key="sample-model-index-key"):
     """Model declaring its own blind index key."""
 
     lookup_index: Annotated[str | bytes, BlindIndex(BlindIndexMethod.HMAC_SHA256)]
+
+
+class PlainEnvelope(PydanticBaseModel):
+    """Plain Pydantic model holding an encrypted one."""
+
+    child: EncryptedRecord
+
+
+class WrappingRecord(BaseModel):
+    """Model reaching an encrypted model through a plain Pydantic one."""
+
+    envelope: PlainEnvelope
+
+
+class CopiedRecord(BaseModel):
+    """Model whose validator returns a renamed shallow copy."""
+
+    name: str
+    secret: Annotated[str, Encrypted]
+
+    @model_validator(mode="after")
+    def rename_copy(self) -> Self:
+        """Return a renamed copy in place of the validated model."""
+
+        return self.model_copy(update={"name": "copied"})
+
+
+class DeepCopiedRecord(BaseModel):
+    """Model whose validator returns a deep copy."""
+
+    secret: Annotated[str, Encrypted]
+
+    @model_validator(mode="after")
+    def replace_with_copy(self) -> Self:
+        """Return a deep copy in place of the validated model."""
+
+        return self.model_copy(deep=True)
+
+
+class CopiedChildRecord(BaseModel):
+    """Model holding children their validators replace with copies."""
+
+    child: CopiedRecord
+    deep_child: DeepCopiedRecord

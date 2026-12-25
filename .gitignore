@@ -172,5 +172,4 @@ cython_debug/
 # PyPI configuration file
 .pypirc
 .env.local
-tests/test.py
 openai.yaml

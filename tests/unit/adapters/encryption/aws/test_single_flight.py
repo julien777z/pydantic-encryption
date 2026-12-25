@@ -6,8 +6,6 @@ import pytest
 from botocore.exceptions import ClientError
 from cryptography.exceptions import InvalidTag
 
-pytest.importorskip("boto3")
-
 from pydantic_encryption.adapters.encryption.aws import AWSAdapter
 from pydantic_encryption.config import settings
 from pydantic_encryption.types import EncryptedValue
@@ -20,30 +18,30 @@ from tests.unit.utils import ASYNC_PATHS
 class TestSingleFlight:
     """Test that threads racing a cold cache share one KMS call between them."""
 
-    @pytest.mark.asyncio
-    async def test_racing_threads_mint_one_key(self, controlled_kms: ControlledKMSClient) -> None:
-        """Test that concurrent sync encrypts on a cold cache generate one key, not one each."""
+    @ASYNC_PATHS
+    async def test_racing_encrypts_mint_one_key(
+        self, controlled_kms: ControlledKMSClient, asynchronous: bool
+    ) -> None:
+        """Test that concurrent encrypts on a cold cache generate one key, not one each."""
 
         controlled_kms.hold_generation = True
-        loop = asyncio.get_running_loop()
+        tasks = [
+            asyncio.create_task(
+                AWSAdapter.async_encrypt(f"value-{index}", associated_data=SEALED_CONTEXT)
+                if asynchronous
+                else asyncio.to_thread(AWSAdapter.encrypt, f"value-{index}", associated_data=SEALED_CONTEXT)
+            )
+            for index in range(4)
+        ]
 
-        with ThreadPoolExecutor(max_workers=8) as racers:
-            tasks = [
-                loop.run_in_executor(
-                    racers, partial(AWSAdapter.encrypt, f"value-{index}", associated_data=SEALED_CONTEXT)
-                )
-                for index in range(8)
-            ]
-
-            try:
-                assert await asyncio.to_thread(controlled_kms.wait_for_waiters, len(tasks) - 1)
-            finally:
-                controlled_kms.release.set()
-                await asyncio.gather(*tasks)
+        try:
+            assert await asyncio.to_thread(controlled_kms.wait_for_waiters, len(tasks) - 1)
+        finally:
+            controlled_kms.release.set()
+            await asyncio.gather(*tasks)
 
         assert len(controlled_kms.generate_calls) == 1
 
-    @pytest.mark.asyncio
     async def test_racing_threads_unwrap_cold_key_once(self, controlled_kms: ControlledKMSClient) -> None:
         """Test that concurrent sync decrypts of one cold data key unwrap it once, not once each."""
 
@@ -69,7 +67,6 @@ class TestSingleFlight:
         assert decrypted == [f"value-{index}" for index in range(8)]
         assert len(controlled_kms.decrypt_calls) == 1
 
-    @pytest.mark.asyncio
     async def test_failed_generation_reaches_every_waiter(
         self, controlled_kms: ControlledKMSClient, kms_failure: ClientError
     ) -> None:
@@ -99,7 +96,6 @@ class TestSingleFlight:
         assert isinstance(AWSAdapter.encrypt("secret data", associated_data=SEALED_CONTEXT), EncryptedValue)
         assert controlled_kms.calls == 2
 
-    @pytest.mark.asyncio
     async def test_distinct_cold_keys_overlap(
         self,
         controlled_kms: ControlledKMSClient,
@@ -128,7 +124,6 @@ class TestSingleFlight:
         assert controlled_kms.calls == len(values)
         assert AWSAdapter.unwrapping == {}
 
-    @pytest.mark.asyncio
     async def test_failed_unwrap_reaches_every_waiter(
         self, controlled_kms: ControlledKMSClient, kms_failure: ClientError, sample: SampleRecord
     ) -> None:
@@ -156,7 +151,6 @@ class TestSingleFlight:
         assert await AWSAdapter.async_decrypt(ciphertext, associated_data=SEALED_CONTEXT) == sample.name
         assert controlled_kms.calls == 2
 
-    @pytest.mark.asyncio
     async def test_concurrent_misses_respect_capacity(
         self,
         controlled_kms: ControlledKMSClient,
@@ -192,7 +186,6 @@ class TestSingleFlight:
         assert len(AWSAdapter.unwrapped_keys) == 1
         assert AWSAdapter.unwrapping == {}
 
-    @pytest.mark.asyncio
     async def test_cancelling_owner_keeps_shared_unwrap_alive(
         self, controlled_kms: ControlledKMSClient, sample: SampleRecord
     ) -> None:
@@ -229,7 +222,6 @@ class TestSingleFlight:
         assert controlled_kms.observed_contexts == [CALLER_CONTEXT]
         assert AWSAdapter.unwrapping == {}
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("source", [b"", SEALED_CONTEXT], ids=["unbound", "bound"])
     @ASYNC_PATHS
     async def test_shared_unwrap_authenticates_each_callers_context(

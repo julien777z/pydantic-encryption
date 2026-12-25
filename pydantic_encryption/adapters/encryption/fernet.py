@@ -41,10 +41,10 @@ class FernetAdapter(EncryptionAdapter):
     def get_client(cls, key: str | None, associated_data: bytes) -> Fernet:
         """Return the Fernet client the given context seals under."""
 
-        resolved = key or settings.ENCRYPTION_KEY
+        resolved = settings.ENCRYPTION_KEY if key is None else key
 
         if not resolved:
-            raise ValueError("Fernet requires ENCRYPTION_KEY to be set.")
+            raise ValueError("Fernet requires ENCRYPTION_KEY, or a model's encryption_key, to be set.")
 
         return Fernet(derive_context_key(resolved, associated_data))
 

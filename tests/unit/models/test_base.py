@@ -24,6 +24,7 @@ from tests.models.records import (
     AnyEncryptedRecord,
     Argon2Record,
     BareIndexRecord,
+    CopiedChildRecord,
     DeclaredIndexRecord,
     EncryptedRecord,
     ExtendedRecord,
@@ -41,11 +42,11 @@ from tests.models.records import (
     SampleRecord,
     SharedSecretRecord,
     TextIndexedRecord,
+    WrappingRecord,
 )
 from tests.unit.utils import ASYNC_PATHS, NO_SQLALCHEMY_SCRIPT, build, decrypt, deferred_crypto
 
 
-@pytest.mark.asyncio
 class TestSecureModel:
     """Test how a model encrypts, hashes, blind-indexes and decrypts its annotated fields."""
 
@@ -164,6 +165,39 @@ class TestSecureModel:
         assert isinstance(record.secret, EncryptedValue)
         assert len(children) == 7
         assert all(isinstance(child.secret, EncryptedValue) for child in children)
+
+    @ASYNC_PATHS
+    async def test_model_inside_plain_model_processed(self, asynchronous: bool):
+        """Test that a model held by a plain Pydantic model has its fields encrypted."""
+
+        record = await build(WrappingRecord, asynchronous, envelope={"child": {"secret": "child secret"}})
+
+        assert isinstance(record.envelope.child.secret, EncryptedValue)
+
+    @ASYNC_PATHS
+    async def test_copy_returned_by_validator_processed(self, asynchronous: bool):
+        """Test that a copy a nested model's validator returns, shallow or deep, is encrypted."""
+
+        record = await build(
+            CopiedChildRecord,
+            asynchronous,
+            child={"name": "sample", "secret": "child secret"},
+            deep_child={"secret": "child secret"},
+        )
+
+        assert record.child.name == "copied"
+        assert isinstance(record.child.secret, EncryptedValue)
+        assert isinstance(record.deep_child.secret, EncryptedValue)
+
+    @ASYNC_PATHS
+    async def test_decrypted_child_kept_as_given(self, asynchronous: bool):
+        """Test that a child decrypted before it is given to a parent stays as it was given."""
+
+        child = EncryptedRecord(secret="child secret").decrypt_data()
+
+        record = await build(NestedRecord, asynchronous, secret="secret data", child=child)
+
+        assert record.child.secret == "child secret"
 
     async def test_constructed_child_kept_sealed(self):
         """Test that a child model sealed before its parent's async construction is not sealed again."""
@@ -301,14 +335,14 @@ class TestSecureModel:
         requested: list[tuple[object, ...]] = []
         get_annotated_fields = BaseModel.get_annotated_fields
 
-        def _counting_lookup(model: BaseModel, *annotations: object) -> dict[str, AnnotatedFieldInfo]:
+        def counting_lookup(model: BaseModel, *annotations: object) -> dict[str, AnnotatedFieldInfo]:
             """Record each lookup before delegating to the real one."""
 
             requested.append(annotations)
 
             return get_annotated_fields(model, *annotations)
 
-        monkeypatch.setattr(BaseModel, "get_annotated_fields", _counting_lookup)
+        monkeypatch.setattr(BaseModel, "get_annotated_fields", counting_lookup)
 
         MixedRecord(name="sample name", secret="secret data", password="secret", lookup_index="sample")
 
@@ -398,6 +432,8 @@ class TestSecureModel:
         """Test that a value indexes to the same 32-byte digest on both paths, and another value differs."""
 
         class MethodRecord(BaseModel):
+            """Model indexing its field with the method under test."""
+
             lookup_index: Annotated[str | bytes, BlindIndex(method)]
 
         first = (await build(MethodRecord, asynchronous, lookup_index=sample.name)).lookup_index
@@ -494,6 +530,8 @@ class TestSecureModel:
         """Test that a raw value indexes the same as its normalized form."""
 
         class NormalizedRecord(BaseModel):
+            """Model indexing its field with the flags under test."""
+
             lookup_index: Annotated[str | bytes, BlindIndex(BlindIndexMethod.HMAC_SHA256, **flags)]
 
         assert (
@@ -508,6 +546,8 @@ class TestSecureModel:
         """Test that hashing or indexing a field holding neither str nor bytes names the field it refused."""
 
         class PinRecord(BaseModel):
+            """Model marking a field that is not text."""
+
             pin: Annotated[int, marker]
 
         with pytest.raises(TypeError, match="'pin'"):
@@ -553,6 +593,8 @@ class TestSecureModel:
         """Test that a model declaring its method by name and its key seals under them, not the settings."""
 
         class DeclaredRecord(BaseModel, encryption_method="fernet", encryption_key=fernet_key):
+            """Model declaring its own method and key."""
+
             secret: Annotated[str, Encrypted]
 
         monkeypatch.setattr(settings, "ENCRYPTION_METHOD", None)

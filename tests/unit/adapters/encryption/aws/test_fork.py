@@ -4,8 +4,6 @@ import sys
 
 import pytest
 
-pytest.importorskip("boto3")
-
 from tests.models.kms import KMS_KEY_ARN
 from tests.unit.utils import AWS_FORK_SCRIPT
 

@@ -9,7 +9,6 @@ from tests.cases import FOREIGN_CONTEXT, PLAINTEXT_IDS, PLAINTEXTS, SEALED_CONTE
 from tests.unit.utils import ASYNC_PATHS, call_path
 
 
-@pytest.mark.asyncio
 class TestFernetAdapter:
     """Test Fernet encryption under a key derived for each bound context."""
 
@@ -114,10 +113,16 @@ class TestFernetAdapter:
         )
 
     @ASYNC_PATHS
-    async def test_missing_root_key_refused(self, monkeypatch: pytest.MonkeyPatch, asynchronous: bool):
-        """Test that sealing raises when neither an explicit key nor ENCRYPTION_KEY is set."""
+    @pytest.mark.parametrize(
+        ("key", "configured"), [(None, False), ("", True)], ids=["unset", "blank-explicit-key"]
+    )
+    async def test_missing_root_key_refused(
+        self, monkeypatch: pytest.MonkeyPatch, asynchronous: bool, key: str | None, configured: bool
+    ):
+        """Test that sealing raises with no key, and with a blank one rather than using ENCRYPTION_KEY."""
 
-        monkeypatch.setattr(settings, "ENCRYPTION_KEY", None)
+        if not configured:
+            monkeypatch.setattr(settings, "ENCRYPTION_KEY", None)
 
         with pytest.raises(ValueError, match="ENCRYPTION_KEY"):
             await call_path(
@@ -125,7 +130,7 @@ class TestFernetAdapter:
                 FernetAdapter.encrypt,
                 FernetAdapter.async_encrypt,
                 "secret data",
-                key=None,
+                key=key,
                 associated_data=SEALED_CONTEXT,
             )
 

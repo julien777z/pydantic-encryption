@@ -1,6 +1,7 @@
 import warnings
 from unittest.mock import patch
 
+import pytest
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -8,7 +9,8 @@ from sqlalchemy.orm import Session
 from pydantic_encryption.integrations.sqlalchemy.descriptor import DecryptOnAccessDescriptor
 from pydantic_encryption.types import EncryptedValue
 from tests.models.records import SampleRecord
-from tests.unit.test_sqlalchemy.tables import Member, RenamedColumnRow
+from tests.unit.test_sqlalchemy.tables import DataclassRow, Member, RenamedColumnRow, SecretRow
+from tests.unit.test_sqlalchemy.utils import encrypt_through_column
 
 
 class TestDecryptOnAccessDescriptor:
@@ -23,11 +25,6 @@ class TestDecryptOnAccessDescriptor:
         assert not isinstance(attribute, DecryptOnAccessDescriptor)
         assert attribute.key == "label"
         assert "label" in str(statement.compile())
-
-    def test_descriptor_exposes_wrapped_key(self):
-        """Test that the descriptor exposes the wrapped attribute's column key."""
-
-        assert Member.__dict__["label"].key == "label"
 
     def test_assignment_stores_on_row_state(self, sample: SampleRecord):
         """Test that assigning through the descriptor stores the value on the row's state."""
@@ -91,3 +88,39 @@ class TestDecryptOnAccessDescriptor:
 
         assert row is not None
         assert row.secret == "secret data"
+
+    @pytest.mark.parametrize("read", ["own", "sibling"])
+    def test_read_keeps_assigned_ciphertext(self, sqlite_session: Session, read: str):
+        """Test that ciphertext assigned to a loaded row is stored, though a read decrypts it before the flush."""
+
+        sqlite_session.add_all([SecretRow(id=1, secret="first"), SecretRow(id=2, secret="second")])
+        sqlite_session.commit()
+
+        sqlite_session.expunge_all()
+
+        rows = sqlite_session.scalars(select(SecretRow).order_by(SecretRow.id)).all()
+        rows[0].secret = encrypt_through_column(SecretRow.__table__.c.secret, "replaced")
+
+        assert rows[0 if read == "own" else 1].secret == ("replaced" if read == "own" else "second")
+
+        sqlite_session.commit()
+
+        sqlite_session.expunge_all()
+
+        reloaded = sqlite_session.get(SecretRow, 1)
+
+        assert reloaded is not None
+        assert reloaded.secret == "replaced"
+
+    def test_unhashable_rows_decrypt_on_read(self, sqlite_session: Session):
+        """Test that rows mapped as dataclasses, which cannot be hashed, load and decrypt together on read."""
+
+        sqlite_session.add_all([DataclassRow(id=1, secret="first"), DataclassRow(id=2, secret="second")])
+        sqlite_session.commit()
+
+        sqlite_session.expunge_all()
+
+        rows = sqlite_session.scalars(select(DataclassRow).order_by(DataclassRow.id)).all()
+
+        assert rows[0].secret == "first"
+        assert sa_inspect(rows[1]).dict["secret"] == "second"

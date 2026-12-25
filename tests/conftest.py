@@ -1,6 +1,8 @@
+import signal
 from collections import OrderedDict
 from collections.abc import Iterator
 from pathlib import Path
+from types import FrameType
 
 import pytest
 from botocore.exceptions import ClientError
@@ -23,8 +25,22 @@ from tests.models.kms import (
 from tests.models.records import SampleRecord
 
 
+def interrupt_on_terminate(signum: int, frame: FrameType | None) -> None:
+    """Stop the run as an interrupt does, ignoring repeated signals while fixtures tear down."""
+
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
+    raise KeyboardInterrupt
+
+
+def pytest_sessionstart() -> None:
+    """Tear fixtures down when the run is terminated."""
+
+    signal.signal(signal.SIGTERM, interrupt_on_terminate)
+
+
 @pytest.fixture(autouse=True)
-def set_default_encryption_method(monkeypatch):
+def set_default_encryption_method(monkeypatch: pytest.MonkeyPatch) -> None:
     """Set encryption and blind-index config for every test so individual tests can opt out."""
 
     monkeypatch.setattr(settings, "ENCRYPTION_METHOD", EncryptionMethod.FERNET)
@@ -38,10 +54,9 @@ def set_default_encryption_method(monkeypatch):
 
 @pytest.fixture
 def empty_registry(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give the test a registry holding no encryption backends or factories."""
+    """Give the test a registry holding no encryption backends."""
 
     monkeypatch.setattr("pydantic_encryption.adapters.registry.encryption_backends", {})
-    monkeypatch.setattr("pydantic_encryption.adapters.registry.encryption_factories", {})
 
 
 @pytest.fixture

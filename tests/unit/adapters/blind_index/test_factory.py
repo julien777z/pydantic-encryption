@@ -4,7 +4,6 @@ import hmac
 import pytest
 
 from pydantic_encryption import make_blind_index
-from pydantic_encryption.adapters.blind_index.hmac_sha256 import HMACSHA256Adapter
 from pydantic_encryption.config import settings
 from pydantic_encryption.types import BlindIndexMethod, BlindIndexValue
 
@@ -13,8 +12,8 @@ ORG_SALT = b"\x11" * 16
 OTHER_SALT = b"\x22" * 16
 
 
-class TestMakeBlindIndexHMAC:
-    """Test make_blind_index with HMAC-SHA256."""
+class TestMakeBlindIndex:
+    """Test the blind index computed for a value outside a model or column."""
 
     def test_returns_blind_index_value(self):
         """Test that the factory returns a 32-byte BlindIndexValue."""
@@ -23,14 +22,6 @@ class TestMakeBlindIndexHMAC:
 
         assert isinstance(result, BlindIndexValue)
         assert len(result) == 32
-
-    def test_unsalted_matches_adapter(self):
-        """Test that salt=None reproduces the bare adapter output (backward compatible)."""
-
-        expected = HMACSHA256Adapter.compute_blind_index("test@example.com", TEST_KEY.encode("utf-8"))
-        result = make_blind_index("test@example.com", method=BlindIndexMethod.HMAC_SHA256, key=TEST_KEY)
-
-        assert result == expected
 
     def test_unsalted_matches_manual_hmac(self):
         """Test that salt=None equals a plain HMAC-SHA256 over the value with no salt folded in."""
@@ -74,6 +65,7 @@ class TestMakeBlindIndexHMAC:
             strip_non_digits=True,
             key=TEST_KEY,
         )
+
         digits = make_blind_index(
             "1234",
             method=BlindIndexMethod.HMAC_SHA256,
@@ -93,6 +85,7 @@ class TestMakeBlindIndexHMAC:
             strip_trailing_punctuation=True,
             key=TEST_KEY,
         )
+
         plain = make_blind_index(
             "first second",
             method=BlindIndexMethod.HMAC_SHA256,
@@ -125,7 +118,7 @@ class TestMakeBlindIndexHMAC:
 
         assert first != second
 
-    def test_resolves_key_from_settings(self, monkeypatch):
+    def test_resolves_key_from_settings(self, monkeypatch: pytest.MonkeyPatch):
         """Test that the key defaults to BLIND_INDEX_SECRET_KEY when not passed."""
 
         monkeypatch.setattr(settings, "BLIND_INDEX_SECRET_KEY", TEST_KEY)
@@ -135,13 +128,40 @@ class TestMakeBlindIndexHMAC:
 
         assert from_settings == explicit
 
-    def test_missing_key_raises(self, monkeypatch):
-        """Test that a missing secret key raises a clear error."""
+    @pytest.mark.parametrize("key", [None, ""], ids=["unset", "blank"])
+    def test_missing_key_raises(self, monkeypatch: pytest.MonkeyPatch, key: str | None):
+        """Test that an unset or blank secret key is refused rather than indexing under an empty key."""
 
-        monkeypatch.setattr(settings, "BLIND_INDEX_SECRET_KEY", None)
+        monkeypatch.setattr(settings, "BLIND_INDEX_SECRET_KEY", key)
 
         with pytest.raises(ValueError, match="BLIND_INDEX_SECRET_KEY must be set"):
             make_blind_index("test@example.com", method=BlindIndexMethod.HMAC_SHA256)
+
+    @pytest.mark.parametrize("key", ["", b""], ids=["text", "bytes"])
+    def test_blank_explicit_key_refused(self, key: str | bytes):
+        """Test that a blank key passed explicitly is refused rather than replaced by the setting."""
+
+        with pytest.raises(ValueError, match="BLIND_INDEX_SECRET_KEY must be set"):
+            make_blind_index("test@example.com", method=BlindIndexMethod.HMAC_SHA256, key=key)
+
+    def test_bytes_normalized_as_text(self):
+        """Test that flags apply to UTF-8 bytes as they do to the text they encode."""
+
+        text, encoded = (
+            make_blind_index(
+                value, method=BlindIndexMethod.HMAC_SHA256, normalize_to_lowercase=True, key=TEST_KEY
+            )
+            for value in ("Sample", b"Sample")
+        )
+
+        assert text == encoded
+
+    def test_unflagged_binary_indexed_as_given(self):
+        """Test that bytes that are not text are indexed when no flag asks to normalize them."""
+
+        expected = hmac.new(TEST_KEY.encode("utf-8"), b"\xff\xfe", hashlib.sha256).digest()
+
+        assert make_blind_index(b"\xff\xfe", method=BlindIndexMethod.HMAC_SHA256, key=TEST_KEY) == expected
 
     def test_blind_index_value_passes_through(self):
         """Test that an already-computed BlindIndexValue is returned unchanged."""
@@ -149,17 +169,14 @@ class TestMakeBlindIndexHMAC:
         precomputed = make_blind_index(
             "1234", method=BlindIndexMethod.HMAC_SHA256, salt=ORG_SALT, key=TEST_KEY
         )
+
         again = make_blind_index(
             precomputed, method=BlindIndexMethod.HMAC_SHA256, salt=OTHER_SALT, key=TEST_KEY
         )
 
         assert again == precomputed
 
-
-class TestMakeBlindIndexArgon2:
-    """Test make_blind_index with Argon2."""
-
-    def test_unsalted_deterministic(self):
+    def test_argon2_index_deterministic(self):
         """Test that Argon2 indices are deterministic with no salt."""
 
         first = make_blind_index("test", method=BlindIndexMethod.ARGON2, key=TEST_KEY)
@@ -168,7 +185,7 @@ class TestMakeBlindIndexArgon2:
         assert first == second
         assert len(first) == 32
 
-    def test_salted_differs_from_unsalted(self):
+    def test_argon2_salted_differs_from_unsalted(self):
         """Test that an Argon2 salt changes the output."""
 
         unsalted = make_blind_index("test", method=BlindIndexMethod.ARGON2, key=TEST_KEY)

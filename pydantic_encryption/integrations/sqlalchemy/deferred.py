@@ -5,10 +5,6 @@ from types import FunctionType
 from typing import Final, Self, cast
 from weakref import WeakSet
 
-from pydantic_encryption.lazy import require_optional_dependency
-
-require_optional_dependency("sqlalchemy", "sqlalchemy")
-
 from cryptography.exceptions import InvalidTag
 from cryptography.fernet import InvalidToken
 from sqlalchemy import ColumnDefault, Connection, event, select
@@ -21,6 +17,7 @@ from pydantic_encryption.integrations.sqlalchemy.encryption import SQLAlchemyEnc
 from pydantic_encryption.integrations.sqlalchemy.state import (
     PENDING_DECRYPT_KEY,
     MappedT,
+    PendingBucket,
     read_raw_cell,
     require_row_key_columns,
     row_key,
@@ -51,9 +48,6 @@ def install_descriptors(mapper: Mapper[MappedT], class_: type[MappedT]) -> None:
         if not column.type.deferred:
             column.type = column.type.copy()
             column.type.deferred = True
-
-        if isinstance(class_.__dict__.get(attribute), DecryptOnAccessDescriptor):
-            continue
 
         setattr(class_, attribute, DecryptOnAccessDescriptor(getattr(class_, attribute), class_, attribute))
 
@@ -102,7 +96,7 @@ def read_stored_cells(
     statement = (
         select(*(mapper.columns[attribute] for attribute in attributes))
         .select_from(mapper.persist_selectable)
-        .where(*(column == value for column, value in zip(mapper.primary_key, identity)))
+        .where(*(column == value for column, value in zip(mapper.primary_key, identity, strict=True)))
     )
 
     stored = connection.execute(statement).one_or_none()
@@ -110,7 +104,7 @@ def read_stored_cells(
     if stored is None:
         return {}
 
-    return dict(zip(attributes, stored))
+    return dict(zip(attributes, stored, strict=True))
 
 
 def open_written_cell(
@@ -169,24 +163,16 @@ def seal_row_bound_cells(
         if value is None:
             continue
 
+        if updating and not moved and not get_history(target, attribute).added:
+            continue
+
         if isinstance(value, EncryptedValue):
-            if not moved:
-                if not updating or get_history(target, attribute).added:
-                    open_written_cell(
-                        mapper,
-                        attribute,
-                        column_type,
-                        value,
-                        column_type.context_for(target),
-                    )
-
-                continue
-
             plaintext = open_written_cell(
                 mapper, attribute, column_type, value, column_type.context_for(target)
             )
-        elif updating and not moved and not get_history(target, attribute).added:
-            continue
+
+            if not moved:
+                continue
         else:
             plaintext = require_encryptable(value)
 
@@ -228,32 +214,26 @@ def require_native_row_key(
     )
 
 
-def on_orm_load(instance: object, context: QueryContext | None) -> None:
-    """Add a freshly loaded instance to the session's pending-decrypt bucket."""
+def on_orm_load(instance: object, context: QueryContext | None, attrs: Iterable[str] | None = None) -> None:
+    """Add a loaded or refreshed instance to the session's pending-decrypt bucket."""
 
     if context is None:
         return
 
-    bucket: dict[type[object], WeakSet[object]] = context.session.info.setdefault(
-        PENDING_DECRYPT_KEY, defaultdict(WeakSet)
-    )
-    bucket[type(instance)].add(instance)
-
-
-def on_orm_refresh(instance: object, context: QueryContext | None, attrs: Iterable[str] | None) -> None:
-    """Re-add a refreshed instance to the session's pending-decrypt bucket."""
-
-    on_orm_load(instance, context)
+    bucket: PendingBucket = context.session.info.setdefault(PENDING_DECRYPT_KEY, defaultdict(WeakSet))
+    bucket[type(instance)].add(instance_state(instance))
 
 
 class DeferredDecryptMixin:
     """Defer encrypted-column decryption until first attribute access, batched per column."""
 
     def __init_subclass__(cls, **kwargs: object) -> None:
+        """Install the deferred read path and row binding on a mapped class."""
+
         super().__init_subclass__(**kwargs)
         event.listen(cls, "mapper_configured", install_descriptors)
         event.listen(cls, "load", on_orm_load)
-        event.listen(cls, "refresh", on_orm_refresh)
+        event.listen(cls, "refresh", on_orm_load)
         event.listen(cls, "before_insert", encrypt_row_bound_cells)
         event.listen(cls, "before_update", reencrypt_changed_row_bound_cells)
 
@@ -276,6 +256,5 @@ __all__ = [
     "encrypt_row_bound_cells",
     "install_descriptors",
     "on_orm_load",
-    "on_orm_refresh",
     "reencrypt_changed_row_bound_cells",
 ]

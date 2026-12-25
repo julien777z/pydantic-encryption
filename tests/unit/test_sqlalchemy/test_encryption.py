@@ -4,6 +4,7 @@ from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from pydantic_encryption.context import derive_column_context, derive_declared_context
+from pydantic_encryption.integrations.sqlalchemy.blind_index import SQLAlchemyBlindIndexValue
 from pydantic_encryption.integrations.sqlalchemy.encryption import (
     SQLAlchemyEncryptedValue,
     SQLAlchemyPGEncryptedArray,
@@ -11,7 +12,7 @@ from pydantic_encryption.integrations.sqlalchemy.encryption import (
 )
 from pydantic_encryption.models.column_location import ColumnLocation
 from pydantic_encryption.serialization import EncryptableValue
-from pydantic_encryption.types import EncryptedValue
+from pydantic_encryption.types import BlindIndexMethod, EncryptedValue
 from tests.unit.test_sqlalchemy.tables import (
     ArchivedEntry,
     ArrayRow,
@@ -191,12 +192,20 @@ class TestEncryptedColumnTypes:
                 SQLAlchemyEncryptedValue("records.secret"),
                 SQLAlchemyEncryptedValue("records.secret", row_bound=True),
             ),
+            (
+                SQLAlchemyEncryptedValue("records.secret"),
+                SQLAlchemyEncryptedValue("records.secret", deferred=True),
+            ),
             (SQLAlchemyPGEncryptedArray("records.tags"), SQLAlchemyPGEncryptedArray("entries.tags")),
+            (
+                SQLAlchemyBlindIndexValue(BlindIndexMethod.HMAC_SHA256),
+                SQLAlchemyBlindIndexValue(BlindIndexMethod.HMAC_SHA256, normalize_to_lowercase=True),
+            ),
         ],
-        ids=["row-binding", "array-context"],
+        ids=["row-binding", "deferral", "array-context", "blind-index-flags"],
     )
-    def test_cache_key_distinguishes_bindings(self, first: object, second: object):
-        """Test that types binding differently never share a statement cache key."""
+    def test_cache_key_distinguishes_types(self, first: object, second: object):
+        """Test that types processing values differently never share a statement cache key."""
 
         assert first._static_cache_key != second._static_cache_key
 

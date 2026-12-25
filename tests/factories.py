@@ -1,3 +1,4 @@
+from polyfactory import Use
 from polyfactory.factories.pydantic_factory import ModelFactory
 
 from tests.models.records import SampleRecord
@@ -6,26 +7,8 @@ __all__ = ["SampleRecordFactory"]
 
 
 class SampleRecordFactory(ModelFactory[SampleRecord]):
-    """Factory for SampleRecord with faker-backed values for every field."""
+    """Factory for SampleRecord with random values for every field."""
 
     __model__ = SampleRecord
 
-    @classmethod
-    def label(cls) -> str:
-        return cls.__faker__.word()
-
-    @classmethod
-    def caption(cls) -> str:
-        return cls.__faker__.sentence(nb_words=3)
-
-    @classmethod
-    def payload(cls) -> bytes:
-        return cls.__faker__.binary(length=16)
-
-    @classmethod
-    def secret(cls) -> str:
-        return cls.__faker__.sentence()
-
-    @classmethod
-    def password(cls) -> str:
-        return cls.__faker__.password()
+    payload = Use(ModelFactory.__faker__.binary, length=16)

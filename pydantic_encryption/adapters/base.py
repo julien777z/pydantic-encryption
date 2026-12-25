@@ -1,7 +1,7 @@
 import asyncio
 from abc import ABC, abstractmethod
 
-from pydantic_encryption.types import BlindIndexValue, EncryptedValue, HashedValue
+from pydantic_encryption.types import BlindIndexValue, EncryptedValue
 
 
 def encode_text(value: str | bytes) -> bytes:
@@ -67,21 +67,6 @@ class EncryptionAdapter(ABC):
         """Decrypt ciphertext data on a worker thread."""
 
         return await asyncio.to_thread(cls.decrypt, ciphertext, key=key, associated_data=associated_data)
-
-
-class HashingAdapter(ABC):
-    """Abstract base class for hashing adapters."""
-
-    @classmethod
-    @abstractmethod
-    def hash(cls, value: str | bytes | HashedValue) -> HashedValue:
-        """Hash the given value."""
-
-    @classmethod
-    async def async_hash(cls, value: str | bytes | HashedValue) -> HashedValue:
-        """Hash the given value on a worker thread."""
-
-        return await asyncio.to_thread(cls.hash, value)
 
 
 class BlindIndexAdapter(ABC):

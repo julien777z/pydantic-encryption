@@ -1,27 +1,44 @@
+import signal
 from collections.abc import AsyncIterator, Callable, Iterator
-from datetime import timedelta
+from fcntl import LOCK_EX, flock
+from pathlib import Path
+from tempfile import gettempdir
 from typing import Final
 
 import pytest
-import pytest_asyncio
-from pytest_docker.plugin import Services
+from pytest_docker.plugin import DockerComposeExecutor, Services
 from sqlalchemy import Engine, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
-from sqlalchemy_utils import create_database, database_exists
 
 from tests.integration.database.tables import Base, Record
 
-DATABASE_READY_TIMEOUT: Final[timedelta] = timedelta(seconds=120)
-DATABASE_READY_PAUSE: Final[timedelta] = timedelta(seconds=1)
+STACK_NAME: Final[str] = "pydantic-encryption-tests"
+STACK_LOCK_PATH: Final[Path] = Path(gettempdir()) / f"{STACK_NAME}.lock"
 
 
 @pytest.fixture(scope="session")
-def docker_setup() -> list[str]:
-    """Stop the stack before starting a new one."""
+def docker_cleanup() -> list[str]:
+    """Leave removing the stack to the project name's fixture."""
 
-    return ["down -v", "up --build -d"]
+    return []
+
+
+@pytest.fixture(scope="session")
+def docker_compose_project_name(docker_compose_command: str, docker_compose_file: str) -> Iterator[str]:
+    """Hold the one test stack for this run, removing what a killed run left and what this one starts."""
+
+    stack = DockerComposeExecutor(docker_compose_command, docker_compose_file, STACK_NAME)
+
+    with STACK_LOCK_PATH.open("w") as lock:
+        flock(lock, LOCK_EX)
+        stack.execute("down -v")
+
+        yield STACK_NAME
+
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        stack.execute("down -v")
 
 
 @pytest.fixture(scope="session")
@@ -39,26 +56,8 @@ def async_sqlalchemy_connect_url(sqlalchemy_connect_url: str) -> str:
 
 
 @pytest.fixture(scope="session")
-def wait_for_database(docker_services: Services, sqlalchemy_connect_url: str) -> None:
-    """Start the Docker services and wait until the database accepts connections."""
-
-    docker_services.wait_until_responsive(
-        check=lambda: database_exists(sqlalchemy_connect_url),
-        timeout=DATABASE_READY_TIMEOUT.total_seconds(),
-        pause=DATABASE_READY_PAUSE.total_seconds(),
-    )
-
-
-@pytest.fixture(scope="session")
-def db_session(
-    sqlalchemy_connect_url: str,
-    engine: Engine,
-    wait_for_database: None,
-) -> Iterator[Session]:
+def db_session(engine: Engine, docker_services: Services) -> Iterator[Session]:
     """Open a session against the docker-managed Postgres holding the integration tables."""
-
-    if not database_exists(sqlalchemy_connect_url):
-        create_database(sqlalchemy_connect_url)
 
     Base.metadata.create_all(engine)
 
@@ -70,7 +69,7 @@ def db_session(
     engine.dispose()
 
 
-@pytest_asyncio.fixture
+@pytest.fixture
 async def async_engine(db_session: Session, async_sqlalchemy_connect_url: str) -> AsyncIterator[AsyncEngine]:
     """Create a per-test AsyncEngine against the docker-managed Postgres."""
 
@@ -81,7 +80,7 @@ async def async_engine(db_session: Session, async_sqlalchemy_connect_url: str) -
     await engine.dispose()
 
 
-@pytest_asyncio.fixture
+@pytest.fixture
 async def async_session(async_engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
     """Yield a fresh AsyncSession bound to the per-test AsyncEngine."""
 

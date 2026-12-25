@@ -1,5 +1,7 @@
 import asyncio
+import sys
 from collections.abc import Awaitable, Callable
+from itertools import pairwise
 from unittest.mock import patch
 
 import pytest
@@ -15,12 +17,15 @@ from pydantic_encryption.integrations.sqlalchemy import (
     decrypt_values,
     finalize_sqlalchemy_session,
 )
-from pydantic_encryption.integrations.sqlalchemy.bulk import decrypt_rows_sync
+from pydantic_encryption.integrations.sqlalchemy.bulk import open_rows, open_rows_sync
 from pydantic_encryption.integrations.sqlalchemy.encryption import SQLAlchemyEncryptedValue
 from pydantic_encryption.integrations.sqlalchemy.state import PENDING_DECRYPT_KEY
 from pydantic_encryption.types import EncryptedValue
 from tests.models.records import SampleRecord
 from tests.unit.test_sqlalchemy.tables import (
+    ChainNode,
+    Folder,
+    FolderEntry,
     Member,
     Organization,
     PayloadRow,
@@ -38,7 +43,6 @@ from tests.unit.test_sqlalchemy.utils import (
 from tests.unit.utils import ASYNC_PATHS, call_path
 
 
-@pytest.mark.asyncio
 class TestBulk:
     """Test the bulk paths that decrypt deferred cells across rows, values and loaded relationships."""
 
@@ -92,7 +96,7 @@ class TestBulk:
         ],
         ids=["moved-ciphertext", "unknown-format"],
     )
-    async def test_unopenable_cell_refused(
+    async def test_unopenable_cell_reported(
         self,
         asynchronous: bool,
         unopenable: Callable[[], EncryptedValue],
@@ -100,17 +104,43 @@ class TestBulk:
         sample: SampleRecord,
         other_sample: SampleRecord,
     ):
-        """Test that a cell failing to decrypt or decode raises, once every other cell opens."""
+        """Test that a cell failing to decrypt or decode is reported, once every other cell opens."""
 
         broken = Member(id=other_sample.id, caption=unopenable())
         intact = Member.sealed(None, sample.caption, id=sample.id)
 
-        with pytest.raises(BaseExceptionGroup) as raised:
-            await call_path(asynchronous, decrypt_rows_sync, decrypt_rows, [broken, intact], "caption")
+        failures = await call_path(asynchronous, open_rows_sync, open_rows, [broken, intact], "caption")
 
-        assert [type(exc) for exc in raised.value.exceptions] == [error]
+        assert [(row, type(exc)) for row, exc in failures] == [(broken, error)]
         assert isinstance(sa_inspect(broken).dict["caption"], EncryptedValue)
         assert sa_inspect(intact).dict["caption"] == sample.caption
+
+    async def test_rows_raise_every_failure(self, sample: SampleRecord):
+        """Test that decrypting rows raises every cell that failed in one group."""
+
+        broken = Member(id=1, caption=encrypt_through_column(Member.__table__.c.label, "moved label"))
+        intact = Member.sealed(None, sample.caption, id=2)
+
+        with pytest.raises(ExceptionGroup) as raised:
+            await decrypt_rows([broken, intact], "caption")
+
+        assert [type(exc) for exc in raised.value.exceptions] == [InvalidToken]
+        assert sa_inspect(intact).dict["caption"] == sample.caption
+
+    async def test_unknown_column_refused(self, sample: SampleRecord):
+        """Test that naming a column no given row maps raises instead of leaving the rows sealed."""
+
+        with pytest.raises(ValueError, match="No column named 'mystery' is mapped on Member"):
+            await decrypt_rows((row for row in [Member.from_sample(sample)]), "mystery")
+
+    async def test_mixed_rows_decrypt_where_mapped(self, sample: SampleRecord):
+        """Test that a column only some of the rows map is decrypted on those that have it."""
+
+        member = Member.from_sample(sample)
+
+        await decrypt_rows([PayloadRow(id=1), member], "label")
+
+        assert sa_inspect(member).dict["label"] == sample.label
 
     async def test_cancelled_cell_raised_once_others_open(self, samples: list[SampleRecord]):
         """Test that a cell whose decrypt is cancelled raises the cancellation once every other cell opens."""
@@ -136,13 +166,12 @@ class TestBulk:
         assert isinstance(sa_inspect(rows[0]).dict["label"], EncryptedValue)
         assert [sa_inspect(row).dict["label"] for row in rows[1:]] == [sample.label for sample in samples[1:]]
 
-    @ASYNC_PATHS
-    async def test_no_columns_leaves_rows_sealed(self, asynchronous: bool):
+    async def test_no_columns_leaves_rows_sealed(self):
         """Test that naming no column leaves the rows sealed."""
 
         row = SecretRow.sealed("secret data", id=1)
 
-        await call_path(asynchronous, decrypt_rows_sync, decrypt_rows, [row])
+        await decrypt_rows([row])
 
         assert isinstance(sa_inspect(row).dict["secret"], EncryptedValue)
 
@@ -263,7 +292,7 @@ class TestBulk:
     async def test_walk_skips_entities_without_cells(self, entities: list[object]):
         """Test that an absent or unmapped entity carries no cells to collect."""
 
-        assert collected_cells(entities) == {}
+        assert collected_cells(entities) == []
 
     async def test_walk_skips_columns_off_deferred_path(self):
         """Test that an encrypted column whose class never deferred reads carries no cell to collect."""
@@ -272,7 +301,7 @@ class TestBulk:
             id=1, secret=encrypt_through_column(PlainSecretRow.__table__.c.secret, "secret data")
         )
 
-        assert collected_cells(row) == {}
+        assert collected_cells(row) == []
 
     async def test_walk_skips_decrypted_cells(self, sample: SampleRecord):
         """Test that a cell already decrypted is not collected again."""
@@ -281,7 +310,7 @@ class TestBulk:
 
         await PayloadRow.decrypt_many([row])
 
-        assert collected_cells(row) == {}
+        assert collected_cells(row) == []
 
     async def test_walk_follows_loaded_relationships(self, sample: SampleRecord):
         """Test that the walk collects cells through loaded relationships, in either direction."""
@@ -297,6 +326,28 @@ class TestBulk:
         assert set(collected_cells(organization)) == expected
         assert set(collected_cells(member)) == expected
 
+    async def test_walk_follows_keyed_collection(self, sample: SampleRecord):
+        """Test that children held in a dictionary relationship are decrypted with their parent."""
+
+        folder = Folder(id=1)
+        folder.entries["first"] = FolderEntry.sealed("first", sample.label)
+
+        await folder.decrypt()
+
+        assert sa_inspect(folder.entries["first"]).dict["secret"] == sample.label
+
+    async def test_walk_follows_long_chain(self):
+        """Test that a chain of loaded parents longer than the interpreter's recursion limit is walked."""
+
+        nodes = [ChainNode(id=index) for index in range(sys.getrecursionlimit() + 1)]
+
+        for child, parent in pairwise(nodes):
+            child.parent = parent
+
+        nodes[-1].secret = encrypt_through_column(ChainNode.__table__.c.secret, "secret data")
+
+        assert collected_cells(nodes[0]) == [(ChainNode, "secret")]
+
     async def test_walk_skips_empty_relationships(self, sample: SampleRecord):
         """Test that a relationship holding nothing, or loaded as absent, is not walked into."""
 
@@ -305,8 +356,8 @@ class TestBulk:
         )
         member = Member.sealed(sample.label, None, organization=None)
 
-        assert list(collected_cells(organization)) == [(Organization, "secret")]
-        assert list(collected_cells(member)) == [(Member, "label")]
+        assert collected_cells(organization) == [(Organization, "secret")]
+        assert collected_cells(member) == [(Member, "label")]
 
     async def test_pending_fields_drained(self, sample: SampleRecord):
         """Test that draining a session decrypts the pending cells of every class and empties its bucket."""
@@ -350,7 +401,7 @@ class TestBulk:
     async def test_drain_decrypts_classes_concurrently(self, sample: SampleRecord):
         """Test that the drain keeps decrypts of different classes in flight together."""
 
-        rows = [Member.from_sample(sample), PayloadRow.from_sample(sample)]
+        rows = [SecretRow.sealed(sample.label, id=1), PayloadRow.from_sample(sample)]
         session = RecordingAsyncSession(in_transaction=False, pending=rows)
         original_decrypt = FernetAdapter.decrypt
         live_overlap = 0
@@ -376,5 +427,29 @@ class TestBulk:
         with patch.object(FernetAdapter, "async_decrypt", side_effect=overlapping_decrypt):
             await decrypt_pending_fields(session)
 
-        assert sa_inspect(rows[0]).dict["label"] == sample.label
+        assert sa_inspect(rows[0]).dict["secret"] == sample.label
         assert peak_overlap >= 2
+
+    @pytest.mark.parametrize(("in_transaction", "commits"), [(True, 1), (False, 0)], ids=["open", "closed"])
+    async def test_finalize_decrypts_pending_cells(self, in_transaction: bool, commits: int):
+        """Test that finalizing decrypts pending cells, committing only when a transaction is open."""
+
+        row = SecretRow.sealed("secret data", id=1)
+        session = RecordingAsyncSession(in_transaction=in_transaction, pending=[row])
+
+        await finalize_sqlalchemy_session(session)
+
+        assert sa_inspect(row).dict["secret"] == "secret data"
+        assert PENDING_DECRYPT_KEY not in session.info
+        assert session.commit_calls == commits
+
+    async def test_finalize_commits_before_decrypting(self):
+        """Test that the commit releasing the connection runs while the pending cells are still sealed."""
+
+        row = SecretRow.sealed("secret data", id=1)
+        session = RecordingAsyncSession(in_transaction=True, pending=[row], watched=(row, "secret"))
+
+        await finalize_sqlalchemy_session(session)
+
+        assert isinstance(session.watched_at_commit, EncryptedValue)
+        assert sa_inspect(row).dict["secret"] == "secret data"

@@ -24,7 +24,6 @@ class SQLAlchemyBlindIndexValue(BinaryColumnType[str | bytes]):
     def __init__(
         self,
         method: BlindIndexMethod,
-        *,
         strip_whitespace: bool = False,
         strip_non_characters: bool = False,
         strip_non_digits: bool = False,
@@ -32,6 +31,8 @@ class SQLAlchemyBlindIndexValue(BinaryColumnType[str | bytes]):
         normalize_to_lowercase: bool = False,
         normalize_to_uppercase: bool = False,
     ) -> None:
+        """Declare the method and normalization this column is indexed with."""
+
         super().__init__()
         self.method = method
         self.strip_whitespace = strip_whitespace
@@ -56,19 +57,11 @@ class SQLAlchemyBlindIndexValue(BinaryColumnType[str | bytes]):
             normalize_to_uppercase=self.normalize_to_uppercase,
         )
 
-    def normalize(self, value: str | bytes) -> str | bytes:
-        """Apply the configured normalization flags. Bytes values pass through unchanged."""
-
-        if isinstance(value, bytes):
-            return value
-
-        return normalize_value(value, self.normalization_flags)
-
     def compute_blind_index(self, value: str | bytes) -> bytes:
         """Compute a deterministic blind index for the given value."""
 
         key = resolve_blind_index_key(None)
-        value = self.normalize(value)
+        value = normalize_value(value, self.normalization_flags)
         backend = get_blind_index_backend(self.method)
 
         return run_async_or_sync(backend.async_compute_blind_index, backend.compute_blind_index, value, key)
@@ -83,23 +76,15 @@ class SQLAlchemyBlindIndexValue(BinaryColumnType[str | bytes]):
             **self.normalization_flags,
         )
 
-    def process(self, value: str | bytes | BlindIndexValue | None) -> bytes | None:
-        """Compute the blind index, passing ``None`` and pre-indexed values through."""
-
-        if value is None:
-            return None
-
-        if isinstance(value, BlindIndexValue):
-            return value
-
-        return self.compute_blind_index(value)
-
     def process_bind_param(
         self, value: str | bytes | BlindIndexValue | None, dialect: Dialect
     ) -> bytes | None:
-        """Compute the blind index before binding to the database."""
+        """Compute the blind index before binding, passing ``None`` and pre-indexed values through."""
 
-        return self.process(value)
+        if value is None or isinstance(value, BlindIndexValue):
+            return value
+
+        return self.compute_blind_index(value)
 
     def process_result_value(self, value: bytes | None, dialect: Dialect) -> BlindIndexValue | None:
         """Return the stored blind index wrapped as a ``BlindIndexValue``."""

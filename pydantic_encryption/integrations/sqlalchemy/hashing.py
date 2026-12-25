@@ -1,7 +1,3 @@
-from pydantic_encryption.lazy import require_optional_dependency
-
-require_optional_dependency("sqlalchemy", "sqlalchemy")
-
 from sqlalchemy.engine import Dialect
 
 from pydantic_encryption.adapters.hashing.argon2 import Argon2Adapter

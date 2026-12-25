@@ -1,4 +1,4 @@
-from typing import NotRequired, Protocol, TypedDict, Unpack
+from typing import Protocol, TypedDict, Unpack
 
 from botocore.config import Config
 from pydantic import BaseModel, Field
@@ -37,15 +37,21 @@ class DataKeyDecryptRequest(TypedDict):
     """Keyword arguments for a KMS ``Decrypt`` call unwrapping one data key."""
 
     CiphertextBlob: bytes
-    KeyId: NotRequired[str]
+    KeyId: str
 
 
 class KMSClient(Protocol):
     """The KMS client calls the AWS adapter makes, typed by the fields it sends and reads."""
 
-    def generate_data_key(self, **request: Unpack[DataKeyGenerateRequest]) -> GeneratedDataKey: ...
+    def generate_data_key(self, **request: Unpack[DataKeyGenerateRequest]) -> GeneratedDataKey:
+        """Mint one data key."""
 
-    def decrypt(self, **request: Unpack[DataKeyDecryptRequest]) -> DecryptedDataKey: ...
+        ...
+
+    def decrypt(self, **request: Unpack[DataKeyDecryptRequest]) -> DecryptedDataKey:
+        """Unwrap one data key."""
+
+        ...
 
 
 class HeldDataKey(BaseModel):

@@ -8,7 +8,7 @@ from pytest import MarkDecorator
 
 from pydantic_encryption import BaseModel
 from pydantic_encryption.adapters.encryption.aws import AWSAdapter
-from pydantic_encryption.models.base import defer_crypto_to_async
+from pydantic_encryption.models.base import deferred_models
 from pydantic_encryption.types import EncryptedValue
 from tests.cases import SEALED_CONTEXT
 
@@ -27,9 +27,6 @@ NO_SQLALCHEMY_SCRIPT: Final[str] = textwrap.dedent("""
 
 
     class BlockSQLAlchemy:
-        def find_module(self, name, path=None):
-            return self if name == "sqlalchemy" or name.startswith("sqlalchemy.") else None
-
         def find_spec(self, name, path=None, target=None):
             if name == "sqlalchemy" or name.startswith("sqlalchemy."):
                 raise ImportError("sqlalchemy is not installed")
@@ -52,20 +49,37 @@ NO_SQLALCHEMY_SCRIPT: Final[str] = textwrap.dedent("""
     assert "sqlalchemy" not in sys.modules
     """)
 
-REGISTRY_FORK_SCRIPT: Final[str] = textwrap.dedent("""
+TERMINATED_RUN_MODULE: Final[str] = textwrap.dedent("""
     import os
+    import signal
 
-    from pydantic_encryption.adapters import registry
+    import pytest
 
-    with registry.registry_lock:
-        child = os.fork()
 
-        if child == 0:
-            os._exit(0 if registry.registry_lock.acquire(blocking=False) else 1)
+    @pytest.fixture(scope="session")
+    def resource():
+        yield
 
-    _, status = os.waitpid(child, 0)
+        os.kill(os.getpid(), signal.SIGTERM)
+        print("resource removed")
 
-    assert os.waitstatus_to_exitcode(status) == 0
+
+    def test_terminated(resource):
+        os.kill(os.getpid(), signal.SIGTERM)
+    """)
+
+BLOCKED_SQLALCHEMY_IMPORT_SCRIPT: Final[str] = textwrap.dedent("""
+    import importlib
+    import sys
+
+    sys.modules["sqlalchemy"] = None
+
+    try:
+        importlib.import_module("pydantic_encryption.integrations.sqlalchemy.{module}")
+    except ImportError as error:
+        assert "pydantic-encryption[sqlalchemy]" in str(error), error
+    else:
+        raise AssertionError("the integration imported without SQLAlchemy")
     """)
 
 AWS_FORK_SCRIPT: Final[str] = textwrap.dedent("""
@@ -108,11 +122,12 @@ AWS_FORK_SCRIPT: Final[str] = textwrap.dedent("""
 def deferred_crypto() -> Iterator[None]:
     """Hold back the sync crypto a model runs on construction for the duration of the block."""
 
-    token = defer_crypto_to_async.set(True)
+    token = deferred_models.set([])
+
     try:
         yield
     finally:
-        defer_crypto_to_async.reset(token)
+        deferred_models.reset(token)
 
 
 async def build(model: type[ModelT], asynchronous: bool, **data: object) -> ModelT:

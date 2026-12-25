@@ -1,22 +1,19 @@
+from pydantic_encryption.adapters.base import encode_text
 from pydantic_encryption.adapters.registry import get_blind_index_backend
 from pydantic_encryption.config import settings
-from pydantic_encryption.normalization import (
-    NormalizationFlags,
-    normalize_value,
-    validate_normalization_flags,
-)
+from pydantic_encryption.normalization import NormalizationFlags, normalize_value
 from pydantic_encryption.types import BlindIndexMethod, BlindIndexValue
 
 
 def resolve_blind_index_key(key: str | bytes | None) -> bytes:
-    """Return ``key``, or BLIND_INDEX_SECRET_KEY, as bytes, refusing when neither is set."""
+    """Return ``key``, or BLIND_INDEX_SECRET_KEY, as bytes, refusing a missing or blank one."""
 
-    resolved = key if key is not None else settings.BLIND_INDEX_SECRET_KEY
+    resolved = settings.BLIND_INDEX_SECRET_KEY if key is None else key
 
-    if resolved is None:
+    if not resolved:
         raise ValueError("BLIND_INDEX_SECRET_KEY must be set to compute a blind index.")
 
-    return resolved.encode("utf-8") if isinstance(resolved, str) else resolved
+    return encode_text(resolved)
 
 
 def make_blind_index(
@@ -45,12 +42,8 @@ def make_blind_index(
         normalize_to_lowercase=normalize_to_lowercase,
         normalize_to_uppercase=normalize_to_uppercase,
     )
-    validate_normalization_flags(flags)
 
+    normalized = normalize_value(value, flags)
     key_bytes = resolve_blind_index_key(key)
 
-    normalized = value if isinstance(value, bytes) else normalize_value(value, flags)
-
-    backend = get_blind_index_backend(method)
-
-    return backend.compute_blind_index(normalized, key_bytes, salt=salt)
+    return get_blind_index_backend(method).compute_blind_index(normalized, key_bytes, salt=salt)

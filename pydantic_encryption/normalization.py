@@ -1,6 +1,9 @@
 import re
-from typing import Final, TypedDict
+from typing import Final, TypedDict, overload
 
+WHITESPACE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\s+")
+NON_LETTER_PATTERN: Final[re.Pattern[str]] = re.compile(r"[^a-zA-Z]")
+NON_DIGIT_PATTERN: Final[re.Pattern[str]] = re.compile(r"[^0-9]")
 TRAILING_PUNCTUATION_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?<!\s)\s++[.,]++(?=\s|$)|(?<![.,])[.,]++(?=\s|$)"
 )
@@ -27,19 +30,37 @@ def validate_normalization_flags(flags: NormalizationFlags) -> None:
         raise ValueError("normalize_to_lowercase and normalize_to_uppercase cannot both be True.")
 
 
-def normalize_value(value: str, flags: NormalizationFlags) -> str:
-    """Apply stripping and case normalization to a string value."""
+@overload
+def normalize_value(value: str, flags: NormalizationFlags) -> str: ...
+
+
+@overload
+def normalize_value(value: bytes, flags: NormalizationFlags) -> bytes: ...
+
+
+@overload
+def normalize_value(value: str | bytes, flags: NormalizationFlags) -> str | bytes: ...
+
+
+def normalize_value(value: str | bytes, flags: NormalizationFlags) -> str | bytes:
+    """Apply stripping and case normalization to text, given as a string or as UTF-8 bytes."""
 
     validate_normalization_flags(flags)
 
+    if not any(flags.values()):
+        return value
+
+    if isinstance(value, bytes):
+        return normalize_value(value.decode("utf-8"), flags).encode("utf-8")
+
     if flags.get("strip_whitespace"):
-        value = re.sub(r"\s+", " ", value.strip())
+        value = WHITESPACE_PATTERN.sub(" ", value.strip())
 
     if flags.get("strip_non_characters"):
-        value = re.sub(r"[^a-zA-Z]", "", value)
+        value = NON_LETTER_PATTERN.sub("", value)
 
     if flags.get("strip_non_digits"):
-        value = re.sub(r"[^0-9]", "", value)
+        value = NON_DIGIT_PATTERN.sub("", value)
 
     if flags.get("strip_trailing_punctuation"):
         value = TRAILING_PUNCTUATION_PATTERN.sub("", value)
