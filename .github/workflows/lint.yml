@@ -1,6 +1,7 @@
 name: Lint
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - "**"
@@ -23,11 +24,15 @@ jobs:
 
       - name: Setup Python and Poetry
         uses: ./.github/actions/setup-python-poetry
-        with:
-          post_setup_command: "poetry install --all-extras"
+
+      - name: Install Dependencies
+        run: poetry install --all-extras
 
       - name: Check Formatting with Black
         run: poetry run black --check .
+
+      - name: Check Import Order with isort
+        run: poetry run isort --check .
 
       - name: Check Types with Pyright
         run: poetry run pyright
