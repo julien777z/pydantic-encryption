@@ -37,12 +37,6 @@ class TestSQLAlchemyBlindIndexValue:
         with pytest.raises(ValueError, match=message):
             SQLAlchemyBlindIndexValue(BlindIndexMethod.HMAC_SHA256, **flags)
 
-    @pytest.mark.parametrize("method", list(BlindIndexMethod))
-    def test_method_recorded(self, method: BlindIndexMethod):
-        """Test that the column type records the method it was declared with."""
-
-        assert SQLAlchemyBlindIndexValue(method).method == method
-
     def test_python_type_is_bytes(self):
         """Test that the column type reports bytes as its Python type."""
 
@@ -175,12 +169,12 @@ class TestSQLAlchemyBlindIndexValue:
             "  hello   world  ", sqlite_dialect
         ) != column_type.process_bind_param("hello world", sqlite_dialect)
 
-    def test_bytes_not_normalized(self, sqlite_dialect: Dialect):
-        """Test that bytes are indexed as given while text is normalized."""
+    def test_bytes_normalized_as_text(self, sqlite_dialect: Dialect):
+        """Test that UTF-8 bytes are normalized like the text they encode."""
 
         column_type = SQLAlchemyBlindIndexValue(BlindIndexMethod.HMAC_SHA256, normalize_to_lowercase=True)
 
-        assert column_type.process_bind_param(b"HELLO", sqlite_dialect) != column_type.process_bind_param(
+        assert column_type.process_bind_param(b"HELLO", sqlite_dialect) == column_type.process_bind_param(
             "HELLO", sqlite_dialect
         )
 

@@ -1,14 +1,13 @@
 import asyncio
+from collections import deque
 from collections.abc import Iterable, Iterator
 from typing import TypeVar
 
-from pydantic_encryption.lazy import require_optional_dependency
-
-require_optional_dependency("sqlalchemy", "sqlalchemy")
-
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm.attributes import InstrumentedAttribute
+from sqlalchemy.orm import InstanceState
+from sqlalchemy.orm.attributes import InstrumentedAttribute, instance_state
+from sqlalchemy.orm.collections import collection_adapter
 
 from pydantic_encryption.adapters.base import EncryptionAdapter
 from pydantic_encryption.adapters.registry import configured_encryption_backend
@@ -19,9 +18,12 @@ from pydantic_encryption.integrations.sqlalchemy.encryption import (
 )
 from pydantic_encryption.integrations.sqlalchemy.state import (
     PENDING_DECRYPT_KEY,
+    PendingBucket,
+    held_rows,
     read_raw_cell,
     set_decrypted,
 )
+from pydantic_encryption.models.sealed_cell import SealedCell
 from pydantic_encryption.serialization import EncryptableValue, async_decode_value, decode_value
 from pydantic_encryption.types import EncryptedValue
 
@@ -34,45 +36,53 @@ def column_key(column: InstrumentedAttribute[object] | str) -> str:
     return column if isinstance(column, str) else column.key
 
 
-def collect_row_assignments(
-    rows: Iterable[object], column_keys: Iterable[str]
-) -> list[tuple[object, str, bytes, bytes]]:
-    """Build ``(row, key, ciphertext, context)`` tuples for every encrypted cell across rows."""
+def collect_sealed_cells(rows: Iterable[object], column_keys: Iterable[str]) -> list[SealedCell]:
+    """Return every encrypted cell the rows hold in the named columns, refusing a name no row maps."""
 
-    column_keys = list(column_keys)
-    assignments: list[tuple[object, str, bytes, bytes]] = []
+    rows = list(rows)
+    mappers = {type(row): instance_state(row).mapper for row in rows}
+    cells: list[SealedCell] = []
 
-    for row in rows:
-        for key in column_keys:
+    for key in column_keys:
+        if mappers and not any(key in mapper.columns for mapper in mappers.values()):
+            names = ", ".join(sorted(row_class.__name__ for row_class in mappers))
+
+            raise ValueError(f"No column named {key!r} is mapped on {names}.")
+
+        for row in rows:
             value = read_raw_cell(row, key)
 
             if isinstance(value, EncryptedValue):
-                column = sa_inspect(type(row), raiseerr=True).columns[key]
-                assignments.append((row, key, bytes(value), encrypted_column_type(column).context_for(row)))
+                column_type = encrypted_column_type(mappers[type(row)].columns[key])
+                cells.append(
+                    SealedCell(
+                        row=row, column_key=key, ciphertext=bytes(value), context=column_type.context_for(row)
+                    )
+                )
 
-    return assignments
+    return cells
 
 
-async def open_cells(
-    backend: type[EncryptionAdapter], cells: Iterable[tuple[bytes, bytes]]
+async def open_ciphertexts(
+    backend: type[EncryptionAdapter], ciphertexts: Iterable[tuple[bytes, bytes]]
 ) -> list[EncryptableValue | BaseException]:
     """Open every ``(ciphertext, context)`` pair concurrently, each to its value or the exception it raised."""
 
     return await asyncio.gather(
         *(
             async_decode_value(backend.async_decrypt(ciphertext, associated_data=context))
-            for ciphertext, context in cells
+            for ciphertext, context in ciphertexts
         ),
         return_exceptions=True,
     )
 
 
-def open_cells_sync(
-    backend: type[EncryptionAdapter], cells: Iterable[tuple[bytes, bytes]]
+def open_ciphertexts_sync(
+    backend: type[EncryptionAdapter], ciphertexts: Iterable[tuple[bytes, bytes]]
 ) -> Iterator[EncryptableValue | Exception]:
     """Open every ``(ciphertext, context)`` pair in turn, yielding each one's value or the exception it raised."""
 
-    for ciphertext, context in cells:
+    for ciphertext, context in ciphertexts:
         try:
             opened: EncryptableValue | Exception = decode_value(
                 backend.decrypt(ciphertext, associated_data=context)
@@ -84,23 +94,20 @@ def open_cells_sync(
 
 
 def write_back(
-    assignments: list[tuple[object, str, bytes, bytes]], results: Iterable[EncryptableValue | BaseException]
+    cells: Iterable[SealedCell], results: Iterable[EncryptableValue | BaseException]
 ) -> list[tuple[object, Exception]]:
-    """Write every opened cell back onto its row, returning the cells that failed.
-
-    An interruption, such as a cancellation, is raised once every cell that opened is written back.
-    """
+    """Write every opened cell back onto its row, then raise an interruption or return the failures."""
 
     failures: list[tuple[object, Exception]] = []
     interruption: BaseException | None = None
 
-    for (row, key, _, _), result in zip(assignments, results):
+    for cell, result in zip(cells, results, strict=True):
         if isinstance(result, Exception):
-            failures.append((row, result))
+            failures.append((cell.row, result))
         elif isinstance(result, BaseException):
             interruption = interruption or result
         else:
-            set_decrypted(row, key, result)
+            set_decrypted(cell.row, cell.column_key, result)
 
     if interruption is not None:
         raise interruption
@@ -108,27 +115,14 @@ def write_back(
     return failures
 
 
-async def open_assignments(
-    backend: type[EncryptionAdapter], assignments: list[tuple[object, str, bytes, bytes]]
-) -> list[tuple[object, Exception]]:
-    """Open every ``(row, key, ciphertext, context)`` tuple concurrently, returning the cells that failed.
+async def open_cells(cells: list[SealedCell]) -> list[tuple[object, Exception]]:
+    """Open every cell concurrently, returning the ones that failed."""
 
-    Every cell that opens is written back, whatever happens to the others.
-    """
+    backend = configured_encryption_backend()
 
-    results = await open_cells(backend, ((ciphertext, context) for _, _, ciphertext, context in assignments))
-
-    return write_back(assignments, results)
-
-
-def open_assignments_sync(
-    backend: type[EncryptionAdapter], assignments: list[tuple[object, str, bytes, bytes]]
-) -> list[tuple[object, Exception]]:
-    """Open every ``(row, key, ciphertext, context)`` tuple in turn, returning the cells that failed."""
-
-    results = open_cells_sync(backend, ((ciphertext, context) for _, _, ciphertext, context in assignments))
-
-    return write_back(assignments, results)
+    return write_back(
+        cells, await open_ciphertexts(backend, ((cell.ciphertext, cell.context) for cell in cells))
+    )
 
 
 def raise_failures(failures: Iterable[Exception]) -> None:
@@ -145,12 +139,7 @@ async def open_rows(
 ) -> list[tuple[object, Exception]]:
     """Decrypt the given columns across every row concurrently, returning the cells that failed."""
 
-    if not columns:
-        return []
-
-    assignments = collect_row_assignments(rows, (column_key(c) for c in columns))
-
-    return await open_assignments(configured_encryption_backend(), assignments)
+    return await open_cells(collect_sealed_cells(rows, (column_key(column) for column in columns)))
 
 
 def open_rows_sync(
@@ -158,24 +147,18 @@ def open_rows_sync(
 ) -> list[tuple[object, Exception]]:
     """Decrypt the given columns across every row in turn, returning the cells that failed."""
 
-    if not columns:
-        return []
+    cells = collect_sealed_cells(rows, (column_key(column) for column in columns))
+    backend = configured_encryption_backend()
 
-    assignments = collect_row_assignments(rows, (column_key(c) for c in columns))
-
-    return open_assignments_sync(configured_encryption_backend(), assignments)
+    return write_back(
+        cells, open_ciphertexts_sync(backend, ((cell.ciphertext, cell.context) for cell in cells))
+    )
 
 
 async def decrypt_rows(rows: Iterable[object], *columns: InstrumentedAttribute[object] | str) -> None:
     """Decrypt the given columns across every row concurrently, raising every cell that failed."""
 
     raise_failures(exc for _, exc in await open_rows(rows, *columns))
-
-
-def decrypt_rows_sync(rows: Iterable[object], *columns: InstrumentedAttribute[object] | str) -> None:
-    """Decrypt the given columns across every row synchronously, raising every cell that failed."""
-
-    raise_failures(exc for _, exc in open_rows_sync(rows, *columns))
 
 
 def resolve_context(context: InstrumentedAttribute[object] | str) -> bytes:
@@ -190,128 +173,98 @@ def resolve_context(context: InstrumentedAttribute[object] | str) -> bytes:
 async def decrypt_values(
     values: Iterable[ValueT], *, context: InstrumentedAttribute[object] | str
 ) -> list[ValueT | EncryptableValue]:
-    """Decrypt a flat iterable of ciphertexts from one column, preserving other positions as-is.
+    """Decrypt a flat iterable of ciphertexts from one column, preserving other positions as-is."""
 
-    ``context`` is the column's attribute, or the name the column type was declared with, which binds
-    here as ``SQLAlchemyEncryptedValue(name)`` binds it. When any value fails to open, every failure is
-    raised in one group and nothing is returned.
-    """
+    opened: list[ValueT | EncryptableValue] = list(values)
+    sealed = {index: bytes(value) for index, value in enumerate(opened) if isinstance(value, EncryptedValue)}
 
-    values_list: list[ValueT | EncryptableValue] = list(values)
-
-    if not values_list:
-        return []
+    if not sealed:
+        return opened
 
     backend = configured_encryption_backend()
     associated_data = resolve_context(context)
-    indexes: list[int] = []
-    cells: list[tuple[bytes, bytes]] = []
-
-    for index, value in enumerate(values_list):
-        if isinstance(value, EncryptedValue):
-            cells.append((bytes(value), associated_data))
-            indexes.append(index)
-
-    if not cells:
-        return values_list
+    results = await open_ciphertexts(
+        backend, ((ciphertext, associated_data) for ciphertext in sealed.values())
+    )
 
     failures: list[Exception] = []
 
-    for index, result in zip(indexes, await open_cells(backend, cells)):
+    for index, result in zip(sealed, results, strict=True):
         if isinstance(result, Exception):
             failures.append(result)
         elif isinstance(result, BaseException):
             raise result
         else:
-            values_list[index] = result
+            opened[index] = result
 
     raise_failures(failures)
 
-    return values_list
+    return opened
 
 
-def collect_encrypted_cells(
-    entities: object | Iterable[object] | None,
-    collected: dict[tuple[type[object], str], list[object]],
-    visited: set[int],
-) -> None:
-    """Group deferred-encrypted cells by ``(class, column)``, walking loaded relationships."""
+def loaded_relatives(state: InstanceState[object]) -> Iterator[object]:
+    """Yield the entities a row's loaded relationships hold."""
 
-    if entities is None:
-        return
+    for relationship in state.mapper.relationships:
+        related = state.dict.get(relationship.key)
+
+        if related is None:
+            continue
+
+        if relationship.uselist:
+            yield from collection_adapter(related)
+        else:
+            yield related
+
+
+def collect_deferred_cells(entities: object | Iterable[object] | None) -> list[SealedCell]:
+    """Return every deferred cell still sealed on the entities and their loaded relationships."""
 
     if isinstance(entities, Iterable) and not isinstance(entities, (str, bytes, bytearray)):
-        items = list(entities)
+        remaining = deque(entities)
     else:
-        items = [entities]
+        remaining = deque([entities])
 
-    for entity in items:
-        if entity is None:
-            continue
+    cells: list[SealedCell] = []
+    visited: set[int] = set()
 
-        entity_id = id(entity)
-
-        if entity_id in visited:
-            continue
-
-        visited.add(entity_id)
-
+    while remaining:
+        entity = remaining.popleft()
         state = sa_inspect(entity, raiseerr=False)
 
-        if state is None or not hasattr(state, "mapper"):
+        if not isinstance(state, InstanceState) or id(entity) in visited:
             continue
 
-        for attribute, column in state.mapper.columns.items():
-            if not isinstance(column.type, SQLAlchemyEncryptedValue):
-                continue
+        visited.add(id(entity))
 
-            if not column.type.deferred:
-                continue
+        deferred_keys = [
+            key
+            for key, column in state.mapper.columns.items()
+            if isinstance(column.type, SQLAlchemyEncryptedValue) and column.type.deferred
+        ]
 
-            if isinstance(state.dict.get(attribute), EncryptedValue):
-                collected.setdefault((type(entity), attribute), []).append(entity)
+        cells.extend(collect_sealed_cells([entity], deferred_keys))
 
-        unloaded = state.unloaded
+        remaining.extend(loaded_relatives(state))
 
-        for relationship in state.mapper.relationships:
-            if relationship.key in unloaded:
-                continue
-
-            related = state.dict.get(relationship.key)
-
-            if related is None:
-                continue
-
-            if relationship.uselist:
-                collect_encrypted_cells(list(related), collected, visited)
-            else:
-                collect_encrypted_cells(related, collected, visited)
+    return cells
 
 
 async def bulk_decrypt_entities(entities: object | Iterable[object] | None) -> None:
     """Decrypt every deferred encrypted column on the given entities and loaded relationships."""
 
-    collected: dict[tuple[type[object], str], list[object]] = {}
+    cells = collect_deferred_cells(entities)
 
-    collect_encrypted_cells(entities, collected, set())
-
-    if not collected:
-        return
-
-    assignments: list[tuple[object, str, bytes, bytes]] = []
-
-    for (_, column_key), rows in collected.items():
-        assignments.extend(collect_row_assignments(rows, (column_key,)))
-
-    raise_failures(exc for _, exc in await open_assignments(configured_encryption_backend(), assignments))
+    if cells:
+        raise_failures(exc for _, exc in await open_cells(cells))
 
 
 def pop_pending_rows(session: AsyncSession) -> list[object]:
     """Remove this session's pending-decrypt bucket and flatten it into the rows the session still holds."""
 
-    pending = session.info.pop(PENDING_DECRYPT_KEY, None) or {}
+    pending: PendingBucket = session.info.pop(PENDING_DECRYPT_KEY, None) or {}
 
-    return [row for rows in pending.values() for row in rows if row in session]
+    return held_rows(session, (state for states in pending.values() for state in states))
 
 
 async def decrypt_pending_fields(session: AsyncSession) -> None:
@@ -333,10 +286,11 @@ async def finalize_sqlalchemy_session(session: AsyncSession) -> None:
 
 __all__ = [
     "bulk_decrypt_entities",
-    "collect_encrypted_cells",
+    "collect_deferred_cells",
     "decrypt_pending_fields",
     "decrypt_rows",
-    "decrypt_rows_sync",
     "decrypt_values",
     "finalize_sqlalchemy_session",
+    "open_rows",
+    "open_rows_sync",
 ]

@@ -1,12 +1,7 @@
-import asyncio
-
 import pytest
-
-pytest.importorskip("boto3")
 
 from pydantic_encryption.adapters.encryption.aws import AWSAdapter
 from pydantic_encryption.config import settings
-from tests.cases import SEALED_CONTEXT
 from tests.models.kms import FakeSyncKMSClient
 from tests.unit.utils import ASYNC_PATHS, seal_values
 
@@ -20,18 +15,6 @@ class TestDataKeyReuse:
         """Test that sealing many values calls KMS once rather than once per value."""
 
         await seal_values(50, asynchronous)
-
-        assert len(fake_sync_kms.generate_calls) == 1
-
-    async def test_racing_values_share_one_data_key(self, fake_sync_kms: FakeSyncKMSClient):
-        """Test that values sealed together on a cold cache mint one key between them."""
-
-        await asyncio.gather(
-            *(
-                AWSAdapter.async_encrypt(f"value-{index}", associated_data=SEALED_CONTEXT)
-                for index in range(50)
-            )
-        )
 
         assert len(fake_sync_kms.generate_calls) == 1
 

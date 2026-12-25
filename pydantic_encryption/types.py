@@ -29,12 +29,16 @@ class TaggedBytes(bytes):
     """Bytes subclass that UTF-8-encodes ``str`` inputs."""
 
     def __new__(cls, value: str | bytes) -> Self:
+        """Build the value from bytes, or from text as UTF-8."""
+
         if isinstance(value, str):
             value = value.encode("utf-8")
 
         return super().__new__(cls, value)
 
     def __repr__(self) -> str:
+        """Return a marker naming the type and length without the bytes."""
+
         return f"<{type(self).__name__}: {len(self)} bytes>"
 
 
@@ -72,6 +76,8 @@ class EncryptedValue(TaggedBytes):
     """Bytes subclass representing an encrypted ciphertext; ``str()`` raises to flag accidental coercion."""
 
     def __str__(self) -> str:
+        """Refuse to render ciphertext as text."""
+
         raise EncryptedValueAccessError(
             "Encrypted value coerced to str before decryption. Read the attribute via the ORM "
             "instance to trigger on-access decrypt, or call "
@@ -101,29 +107,20 @@ class BlindIndex(FieldMarker):
         strip_trailing_punctuation: bool = False,
         normalize_to_lowercase: bool = False,
         normalize_to_uppercase: bool = False,
-    ):
+    ) -> None:
+        """Declare the method and normalization a field is indexed with."""
+
         self.method = method
-        self.strip_whitespace = strip_whitespace
-        self.strip_non_characters = strip_non_characters
-        self.strip_non_digits = strip_non_digits
-        self.strip_trailing_punctuation = strip_trailing_punctuation
-        self.normalize_to_lowercase = normalize_to_lowercase
-        self.normalize_to_uppercase = normalize_to_uppercase
+        self.normalization_flags = NormalizationFlags(
+            strip_whitespace=strip_whitespace,
+            strip_non_characters=strip_non_characters,
+            strip_non_digits=strip_non_digits,
+            strip_trailing_punctuation=strip_trailing_punctuation,
+            normalize_to_lowercase=normalize_to_lowercase,
+            normalize_to_uppercase=normalize_to_uppercase,
+        )
 
         validate_normalization_flags(self.normalization_flags)
-
-    @property
-    def normalization_flags(self) -> NormalizationFlags:
-        """Return this annotation's normalization flags as a grouped object."""
-
-        return NormalizationFlags(
-            strip_whitespace=self.strip_whitespace,
-            strip_non_characters=self.strip_non_characters,
-            strip_non_digits=self.strip_non_digits,
-            strip_trailing_punctuation=self.strip_trailing_punctuation,
-            normalize_to_lowercase=self.normalize_to_lowercase,
-            normalize_to_uppercase=self.normalize_to_uppercase,
-        )
 
 
 def is_encrypted(value: object) -> bool:

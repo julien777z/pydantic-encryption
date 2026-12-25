@@ -1,10 +1,12 @@
 import threading
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
 from pydantic_encryption.config import AES_GCM_RANDOM_NONCE_LIMIT, Settings
 from pydantic_encryption.types import EncryptionMethod
+from tests.models.kms import KMS_DECRYPT_KEY_ARN, KMS_ENCRYPT_KEY_ARN, KMS_KEY_ARN, KMS_REGION
 
 
 @pytest.mark.usefixtures("isolated_settings_environment")
@@ -14,9 +16,9 @@ class TestSettings:
     @pytest.mark.parametrize(
         ("global_key", "encrypt_key", "decrypt_key"),
         [
-            ("arn:aws:kms:us-east-1:000:key/global", None, None),
-            (None, "arn:aws:kms:us-east-1:000:key/encrypt", "arn:aws:kms:us-east-1:000:key/decrypt"),
-            (None, None, "arn:aws:kms:us-east-1:000:key/decrypt"),
+            (KMS_KEY_ARN, None, None),
+            (None, KMS_ENCRYPT_KEY_ARN, KMS_DECRYPT_KEY_ARN),
+            (None, None, KMS_DECRYPT_KEY_ARN),
             (None, None, None),
         ],
         ids=["global-only", "separate-pair", "decrypt-only", "none"],
@@ -30,7 +32,7 @@ class TestSettings:
             AWS_KMS_KEY_ARN=global_key,
             AWS_KMS_ENCRYPT_KEY_ARN=encrypt_key,
             AWS_KMS_DECRYPT_KEY_ARN=decrypt_key,
-            AWS_KMS_REGION="us-east-1",
+            AWS_KMS_REGION=KMS_REGION,
         )
 
         assert (
@@ -48,26 +50,26 @@ class TestSettings:
         [
             (
                 None,
-                "arn:aws:kms:us-east-1:000:key/encrypt",
+                KMS_ENCRYPT_KEY_ARN,
                 None,
                 "AWS_KMS_ENCRYPT_KEY_ARN requires AWS_KMS_DECRYPT_KEY_ARN",
             ),
             (
-                "arn:aws:kms:us-east-1:000:key/global",
-                "arn:aws:kms:us-east-1:000:key/encrypt",
+                KMS_KEY_ARN,
+                KMS_ENCRYPT_KEY_ARN,
                 None,
                 "Cannot specify AWS_KMS_KEY_ARN together with",
             ),
             (
-                "arn:aws:kms:us-east-1:000:key/global",
+                KMS_KEY_ARN,
                 None,
-                "arn:aws:kms:us-east-1:000:key/decrypt",
+                KMS_DECRYPT_KEY_ARN,
                 "Cannot specify AWS_KMS_KEY_ARN together with",
             ),
             (
-                "arn:aws:kms:us-east-1:000:key/global",
-                "arn:aws:kms:us-east-1:000:key/encrypt",
-                "arn:aws:kms:us-east-1:000:key/decrypt",
+                KMS_KEY_ARN,
+                KMS_ENCRYPT_KEY_ARN,
+                KMS_DECRYPT_KEY_ARN,
                 "Cannot specify AWS_KMS_KEY_ARN together with",
             ),
         ],
@@ -83,24 +85,22 @@ class TestSettings:
                 AWS_KMS_KEY_ARN=global_key,
                 AWS_KMS_ENCRYPT_KEY_ARN=encrypt_key,
                 AWS_KMS_DECRYPT_KEY_ARN=decrypt_key,
-                AWS_KMS_REGION="us-east-1",
+                AWS_KMS_REGION=KMS_REGION,
             )
 
     def test_aws_without_credentials_refused(self):
         """Test that the AWS method without region and credentials is refused."""
 
         with pytest.raises(ValidationError, match="AWS KMS requires"):
-            Settings(
-                ENCRYPTION_METHOD=EncryptionMethod.AWS, AWS_KMS_KEY_ARN="arn:aws:kms:us-east-1:000:key/test"
-            )
+            Settings(ENCRYPTION_METHOD=EncryptionMethod.AWS, AWS_KMS_KEY_ARN=KMS_KEY_ARN)
 
     def test_aws_with_credentials_accepted(self):
         """Test that the AWS method with a key, region and credentials is accepted."""
 
         settings = Settings(
             ENCRYPTION_METHOD=EncryptionMethod.AWS,
-            AWS_KMS_KEY_ARN="arn:aws:kms:us-east-1:000:key/test",
-            AWS_KMS_REGION="us-east-1",
+            AWS_KMS_KEY_ARN=KMS_KEY_ARN,
+            AWS_KMS_REGION=KMS_REGION,
             AWS_KMS_ACCESS_KEY_ID="test-access",
             AWS_KMS_SECRET_ACCESS_KEY="test-secret",
         )
@@ -141,3 +141,30 @@ class TestSettings:
 
         with pytest.raises(ValidationError, match=setting):
             Settings.model_validate({setting: threading.TIMEOUT_MAX * 2})
+
+    @pytest.mark.parametrize(
+        "setting",
+        [
+            "ENCRYPTION_KEY",
+            "BLIND_INDEX_SECRET_KEY",
+            "AWS_KMS_ACCESS_KEY_ID",
+            "AWS_KMS_SECRET_ACCESS_KEY",
+        ],
+    )
+    def test_credential_kept_out_of_output(self, setting: str):
+        """Test that neither the settings' repr nor a refusal shows a credential."""
+
+        with pytest.raises(ValidationError) as refused:
+            Settings.model_validate({setting: "sample-credential", "AWS_KMS_ENCRYPT_KEY_ARN": KMS_KEY_ARN})
+
+        assert "sample-credential" not in repr(Settings.model_validate({setting: "sample-credential"}))
+        assert "sample-credential" not in str(refused.value)
+
+    def test_local_dotenv_file_wins(self, tmp_path: Path):
+        """Test that a value in .env.local takes precedence over the same one in .env."""
+
+        (tmp_path / ".env").write_text("AWS_KMS_REGION=shared-region")
+
+        (tmp_path / ".env.local").write_text("AWS_KMS_REGION=local-region")
+
+        assert Settings().AWS_KMS_REGION == "local-region"

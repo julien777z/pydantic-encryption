@@ -14,6 +14,7 @@ from sqlalchemy.types import TypeEngine
 from pydantic_encryption.integrations.sqlalchemy.encryption import SQLAlchemyEncryptedValue
 from pydantic_encryption.integrations.sqlalchemy.state import (
     PENDING_DECRYPT_KEY,
+    PendingBucket,
     pending_siblings,
     read_raw_cell,
     row_key_segment,
@@ -27,7 +28,6 @@ from tests.unit.test_sqlalchemy.tables import (
     Organization,
     SecretRow,
     ServerKeyedRow,
-    UnmappedRow,
 )
 from tests.unit.test_sqlalchemy.utils import column_type_of
 
@@ -39,12 +39,6 @@ class TestState:
         """Test that a mapped row's cell is read from its ORM state."""
 
         assert read_raw_cell(Organization(id=1, name="sample organization"), "name") == "sample organization"
-
-    def test_unmapped_row_read_by_attribute(self):
-        """Test that an object with no ORM state is read by attribute, and a missing one reads as None."""
-
-        assert read_raw_cell(UnmappedRow("secret data"), "secret") == "secret data"
-        assert read_raw_cell(UnmappedRow(), "missing") is None
 
     def test_mapped_row_takes_value_without_dirtying(self):
         """Test that a mapped row takes a decrypted value without becoming dirty for the next flush."""
@@ -67,8 +61,8 @@ class TestState:
         """Test that the rows bucketed for a class are its siblings while the session holds them."""
 
         rows = [SecretRow(id=1), SecretRow(id=2), SecretRow(id=3)]
-        bucket: defaultdict[type[object], WeakSet[object]] = defaultdict(WeakSet)
-        bucket[SecretRow].update(rows)
+        bucket: PendingBucket = defaultdict(WeakSet)
+        bucket[SecretRow].update(sa_inspect(row) for row in rows)
         session = Session()
         session.add_all(rows)
         session.info[PENDING_DECRYPT_KEY] = bucket

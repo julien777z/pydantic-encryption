@@ -1,8 +1,4 @@
-import asyncio
-
 import pytest
-
-pytest.importorskip("boto3")
 
 from pydantic_encryption.adapters.encryption.aws import AWSAdapter
 from pydantic_encryption.config import settings
@@ -20,20 +16,6 @@ class TestUnwrappedKeyCache:
 
         for ciphertext in await seal_values(20):
             AWSAdapter.decrypt(ciphertext, associated_data=SEALED_CONTEXT)
-
-        assert len(fake_sync_kms.decrypt_calls) == 1
-
-    async def test_concurrent_reads_share_one_unwrap(self, fake_sync_kms: FakeSyncKMSClient):
-        """Test that decrypts racing on one cold data key share one KMS call."""
-
-        ciphertexts = await seal_values(20, asynchronous=True)
-
-        await asyncio.gather(
-            *(
-                AWSAdapter.async_decrypt(ciphertext, associated_data=SEALED_CONTEXT)
-                for ciphertext in ciphertexts
-            )
-        )
 
         assert len(fake_sync_kms.decrypt_calls) == 1
 

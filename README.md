@@ -46,8 +46,8 @@ class User(BaseModel):
 user = User(name="John Doe", address="123 Main St", joined_on=date(2026, 1, 2), password="secret123")
 
 print(user.name)      # "John Doe"
-print(user.address)   # encrypted bytes
-print(user.password)  # argon2 hash bytes
+print(repr(user.address))  # <EncryptedValue: ... bytes>
+print(user.password)       # argon2 hash bytes
 
 user.decrypt_data()
 print(user.address)    # "123 Main St"
@@ -75,6 +75,8 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 ENCRYPTION_METHOD=fernet
 ENCRYPTION_KEY=your_generated_key
 ```
+
+Settings are read from the environment, then from `.env.local`, then from `.env` in the working directory.
 
 `ENCRYPTION_KEY` is the root key, and must be a Fernet key such as the command above prints: any other value is refused when a value is sealed or opened. Each context's key is derived from it with HKDF-SHA256, so one key covers every column and a token still only opens under the context it was sealed for.
 
@@ -132,7 +134,7 @@ class SpecialUser(
     email: Annotated[bytes, Encrypted]
 ```
 
-Supported kwargs: `encryption_method`, `encryption_key`, `blind_index_key`. Falls back to env vars if not set. A Fernet `encryption_key` is a Fernet key, like `ENCRYPTION_KEY`.
+Supported kwargs: `encryption_method`, `encryption_key`, `blind_index_key`. Falls back to env vars if not set, and a blank value is refused. A Fernet `encryption_key` is a Fernet key, like `ENCRYPTION_KEY`. AWS KMS seals under the configured key ARN, so a model using it, or inheriting it, takes no `encryption_key`.
 
 ## Supported Types
 
@@ -140,7 +142,7 @@ Encrypted columns and `Encrypted` model fields alike preserve the Python type of
 
 `str`, `bytes`, `bool`, `int`, `float`, `Decimal`, `UUID`, `date`, `datetime`, `time`, `timedelta`
 
-A value of any other type raises `TypeError`, as does a `Hashed` or `BlindIndex` field holding neither `str` nor `bytes`.
+An enum member that is also one of these types is stored as its value. A `time` whose zone gives no fixed offset raises `ValueError`. A value of any other type raises `TypeError`, as does a `Hashed` or `BlindIndex` field holding neither `str` nor `bytes`.
 
 ## Async Models
 
@@ -153,7 +155,7 @@ user = await User.async_init(
 await user.async_decrypt_data()
 ```
 
-All phases (encrypt, hash, blind-index) run concurrently in an `asyncio.TaskGroup`, and nested `BaseModel` instances — including those inside `list`, `tuple`, `dict`, and `set` containers — are processed recursively.
+All phases (encrypt, hash, blind-index) run concurrently in an `asyncio.TaskGroup`, on the model and on every encrypted model constructed inside it, however deeply nested. A model you built beforehand and pass in stays as you gave it.
 
 ## SQLAlchemy Integration
 
@@ -267,14 +269,14 @@ async with Session() as session:
     payload = [{"id": u.id, "email": u.email} for u in users]
 ```
 
-`finalize_sqlalchemy_session(session)` combines the above with a `commit()`, returning the pooled connection before response construction. Handy on read endpoints that would otherwise hold a DB connection through descriptor-driven KMS decryption:
+`finalize_sqlalchemy_session(session)` commits, returning the pooled connection, then decrypts the pending rows. The session needs `expire_on_commit=False`, since a commit otherwise clears the rows it would decrypt. Handy on read endpoints that would otherwise hold a DB connection through descriptor-driven KMS decryption:
 
 ```python
 from pydantic_encryption import finalize_sqlalchemy_session
 
 async with Session() as session:
     users = (await session.execute(select(User))).scalars().all()
-    await finalize_sqlalchemy_session(session)  # decrypt pending + commit — connection released
+    await finalize_sqlalchemy_session(session)  # commit releases the connection, then decrypt
     return [{"id": u.id, "email": u.email} for u in users]
 ```
 
@@ -286,7 +288,7 @@ from pydantic_encryption import decrypt_rows, decrypt_values
 
 async with AsyncSession(engine) as session:
     users = (await session.execute(select(User))).scalars().all()
-    ciphertexts = [u.email for u in users]
+    ciphertexts = (await session.execute(select(User.__table__.c.email))).scalars().all()
 
     await users[0].decrypt()                              # one mixin instance
     await User.decrypt_many(users)                        # batch of one class
@@ -294,7 +296,7 @@ async with AsyncSession(engine) as session:
     await decrypt_values(ciphertexts, context=User.email)     # flat ciphertexts; preserves None positions
 ```
 
-`decrypt_rows`, `decrypt_many` and `.decrypt()` write back every cell that opens, then raise one `ExceptionGroup` holding every cell that failed to decrypt or decode. `decrypt_values` returns nothing when any value fails: it raises the same group instead.
+`decrypt_rows`, `decrypt_many` and `.decrypt()` write back every cell that opens, then raise one `ExceptionGroup` holding every cell that failed to decrypt or decode. `decrypt_rows` raises `ValueError` for a column name none of the rows map. `decrypt_values` returns nothing when any value fails: it raises the same group instead.
 
 ### Catching Accidental Ciphertext Access
 
@@ -434,6 +436,8 @@ Available options:
 | `normalize_to_lowercase` | Convert to lowercase |
 | `normalize_to_uppercase` | Convert to uppercase |
 
+Flags apply to `bytes` as to the UTF-8 text they hold; bytes on a field or column with no flags are hashed as given.
+
 Normalization determines the hashed value, so changing a field's flags changes the indexes computed for the values those flags touch. Recompute stored indexes when flags change.
 
 ### Computing Indexes Directly
@@ -482,14 +486,14 @@ class MyModel(BaseModel):
         ...
 ```
 
-To implement a new backend instead of replacing the per-model path, subclass one of the adapter ABCs (`EncryptionAdapter`, `HashingAdapter`, `BlindIndexAdapter`) and register it via `register_encryption_backend` / `register_blind_index_backend`. Async variants are inherited by default — override `async_encrypt` / `async_decrypt` only for natively-async backends.
+To implement a new backend instead of replacing the per-model path, subclass `EncryptionAdapter` or `BlindIndexAdapter` and register it for a method with `register_encryption_backend` / `register_blind_index_backend` from `pydantic_encryption.adapters.registry`. An encryption adapter receives a model's own `encryption_key` as `key`, or `None`. Async variants are inherited by default — override `async_encrypt` / `async_decrypt` only for natively-async backends.
 
 ## Local Development
 
 ```bash
 pip install -e ".[dev,all]"   # install with the development and optional dependencies
 pytest -v                     # run the tests
-black .                       # format
+black . && isort .            # format
 pyright                       # check types
 ```
 

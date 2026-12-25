@@ -16,6 +16,7 @@ from pydantic_encryption.models.kms import (
 )
 
 KMS_KEY_ARN: Final[str] = "arn:aws:kms:us-east-1:000000000000:key/sample-key"
+KMS_ENCRYPT_KEY_ARN: Final[str] = "arn:aws:kms:us-east-1:000000000000:key/sample-encrypt-key"
 KMS_DECRYPT_KEY_ARN: Final[str] = "arn:aws:kms:us-east-1:000000000000:key/sample-decrypt-key"
 KMS_REGION: Final[str] = "us-east-1"
 
@@ -134,6 +135,8 @@ class ObservedCondition(Condition):
     """Native condition that reports each wait for unwrap capacity to the controlled KMS client."""
 
     def __init__(self, control: ControlledKMSClient) -> None:
+        """Report to the given controlled client."""
+
         super().__init__()
         self.control = control
 
@@ -181,6 +184,8 @@ class ObservedLock:
     """Native mutex that reports each contender to the client factory before acquiring it."""
 
     def __init__(self, factory: KMSClientFactory) -> None:
+        """Report to the given client factory."""
+
         self.factory = factory
         self.lock = Lock()
 

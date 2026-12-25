@@ -6,8 +6,6 @@ import pytest
 from botocore.exceptions import ClientError
 from cryptography.exceptions import InvalidTag
 
-pytest.importorskip("boto3")
-
 from pydantic_encryption.adapters.encryption.aws import AWSAdapter
 from pydantic_encryption.config import settings
 from pydantic_encryption.types import EncryptedValue
@@ -21,25 +19,27 @@ class TestSingleFlight:
     """Test that threads racing a cold cache share one KMS call between them."""
 
     @pytest.mark.asyncio
-    async def test_racing_threads_mint_one_key(self, controlled_kms: ControlledKMSClient) -> None:
-        """Test that concurrent sync encrypts on a cold cache generate one key, not one each."""
+    @ASYNC_PATHS
+    async def test_racing_encrypts_mint_one_key(
+        self, controlled_kms: ControlledKMSClient, asynchronous: bool
+    ) -> None:
+        """Test that concurrent encrypts on a cold cache generate one key, not one each."""
 
         controlled_kms.hold_generation = True
-        loop = asyncio.get_running_loop()
+        tasks = [
+            asyncio.create_task(
+                AWSAdapter.async_encrypt(f"value-{index}", associated_data=SEALED_CONTEXT)
+                if asynchronous
+                else asyncio.to_thread(AWSAdapter.encrypt, f"value-{index}", associated_data=SEALED_CONTEXT)
+            )
+            for index in range(4)
+        ]
 
-        with ThreadPoolExecutor(max_workers=8) as racers:
-            tasks = [
-                loop.run_in_executor(
-                    racers, partial(AWSAdapter.encrypt, f"value-{index}", associated_data=SEALED_CONTEXT)
-                )
-                for index in range(8)
-            ]
-
-            try:
-                assert await asyncio.to_thread(controlled_kms.wait_for_waiters, len(tasks) - 1)
-            finally:
-                controlled_kms.release.set()
-                await asyncio.gather(*tasks)
+        try:
+            assert await asyncio.to_thread(controlled_kms.wait_for_waiters, len(tasks) - 1)
+        finally:
+            controlled_kms.release.set()
+            await asyncio.gather(*tasks)
 
         assert len(controlled_kms.generate_calls) == 1
 

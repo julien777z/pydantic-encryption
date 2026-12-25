@@ -9,7 +9,7 @@ from sqlalchemy import Engine, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
-from sqlalchemy_utils import create_database, database_exists
+from sqlalchemy_utils import database_exists
 
 from tests.integration.database.tables import Base, Record
 
@@ -21,7 +21,7 @@ DATABASE_READY_PAUSE: Final[timedelta] = timedelta(seconds=1)
 def docker_setup() -> list[str]:
     """Stop the stack before starting a new one."""
 
-    return ["down -v", "up --build -d"]
+    return ["down -v", "up -d"]
 
 
 @pytest.fixture(scope="session")
@@ -50,15 +50,8 @@ def wait_for_database(docker_services: Services, sqlalchemy_connect_url: str) ->
 
 
 @pytest.fixture(scope="session")
-def db_session(
-    sqlalchemy_connect_url: str,
-    engine: Engine,
-    wait_for_database: None,
-) -> Iterator[Session]:
+def db_session(engine: Engine, wait_for_database: None) -> Iterator[Session]:
     """Open a session against the docker-managed Postgres holding the integration tables."""
-
-    if not database_exists(sqlalchemy_connect_url):
-        create_database(sqlalchemy_connect_url)
 
     Base.metadata.create_all(engine)
 

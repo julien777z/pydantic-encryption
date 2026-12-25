@@ -3,8 +3,6 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from botocore.config import Config
 
-pytest.importorskip("boto3")
-
 from pydantic_encryption.adapters.encryption.aws import AWSAdapter
 from pydantic_encryption.config import settings
 from tests.cases import SEALED_CONTEXT

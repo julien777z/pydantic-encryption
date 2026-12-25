@@ -47,6 +47,11 @@ def encode_value(value: object) -> str:
         case date():
             type_data = f"{TypePrefix.DATE}:{encryptable.isoformat()}"
         case time():
+            if encryptable.tzinfo is not None and encryptable.utcoffset() is None:
+                raise ValueError(
+                    "A time whose zone has no fixed offset cannot be encrypted without losing it."
+                )
+
             type_data = f"{TypePrefix.TIME}:{encryptable.isoformat()}"
         case timedelta():
             type_data = (
@@ -57,15 +62,15 @@ def encode_value(value: object) -> str:
         case bool():
             type_data = f"{TypePrefix.BOOL}:{str(encryptable).lower()}"
         case int():
-            type_data = f"{TypePrefix.INT}:{encryptable}"
+            type_data = f"{TypePrefix.INT}:{int.__repr__(encryptable)}"
         case float():
-            type_data = f"{TypePrefix.FLOAT}:{encryptable!r}"
+            type_data = f"{TypePrefix.FLOAT}:{float.__repr__(encryptable)}"
         case Decimal():
-            type_data = f"{TypePrefix.DECIMAL}:{encryptable}"
+            type_data = f"{TypePrefix.DECIMAL}:{Decimal.__str__(encryptable)}"
         case UUID():
             type_data = f"{TypePrefix.UUID}:{encryptable}"
         case str():
-            type_data = f"{TypePrefix.STR}:{encryptable}"
+            type_data = f"{TypePrefix.STR}:{str.__str__(encryptable)}"
 
     return f"{VERSION_PREFIX}:{type_data}"
 
@@ -74,11 +79,9 @@ def decode_value(value: str) -> EncryptableValue:
     """Deserialize a decrypted ``version:type:data`` string back to its Python value."""
 
     version, _, remainder = value.partition(":")
-    if not version:
-        return value
 
     if version != VERSION_PREFIX:
-        raise RuntimeError("Unknown version")
+        raise RuntimeError(f"Unknown version: {version!r}")
 
     type_prefix, _, data = remainder.partition(":")
 
@@ -90,8 +93,9 @@ def decode_value(value: str) -> EncryptableValue:
         case TypePrefix.TIME:
             return time.fromisoformat(data)
         case TypePrefix.TIMEDELTA:
-            parts = data.split(",")
-            return timedelta(days=int(parts[0]), seconds=int(parts[1]), microseconds=int(parts[2]))
+            days, seconds, microseconds = (int(part) for part in data.split(","))
+
+            return timedelta(days=days, seconds=seconds, microseconds=microseconds)
         case TypePrefix.BYTES:
             return base64.b64decode(data)
         case TypePrefix.BOOL:
@@ -107,7 +111,7 @@ def decode_value(value: str) -> EncryptableValue:
         case TypePrefix.STR:
             return data
         case _:
-            return data
+            raise RuntimeError(f"Unknown type: {type_prefix!r}")
 
 
 async def async_decode_value(value: Awaitable[str]) -> EncryptableValue:

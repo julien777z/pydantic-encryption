@@ -1,7 +1,3 @@
-from pydantic_encryption.lazy import require_optional_dependency
-
-require_optional_dependency("sqlalchemy", "sqlalchemy")
-
 from sqlalchemy.orm import InstrumentedAttribute, object_session
 
 from pydantic_encryption.integrations.sqlalchemy.async_bridge import run_async_or_sync
@@ -16,21 +12,14 @@ class DecryptOnAccessDescriptor:
     __slots__ = ("_wrapped", "_cls", "_column_key")
 
     def __init__(self, wrapped: InstrumentedAttribute[object], cls: type[object], column_key: str) -> None:
+        """Wrap a class's instrumented attribute."""
+
         self._wrapped = wrapped
         self._cls = cls
         self._column_key = column_key
 
-    @property
-    def key(self) -> str:
-        """Column key of the wrapped InstrumentedAttribute."""
-
-        return self._wrapped.key
-
     def __get__(self, instance: object | None, owner: type[object] | None = None) -> object:
-        """Return the column's value, batch-decrypting it across session siblings on first read.
-
-        A sibling whose cell fails to open stays sealed and raises only when it is read itself.
-        """
+        """Return the column's value, batch-decrypting it across session siblings on first read."""
 
         if instance is None:
             return self._wrapped
@@ -41,13 +30,10 @@ class DecryptOnAccessDescriptor:
             return value
 
         session = object_session(instance)
+        siblings = [] if session is None else pending_siblings(session, self._cls)
+        rows = {id(row): row for row in (instance, *siblings)}
 
-        if session is None:
-            rows: list[object] | set[object] = [instance]
-        else:
-            rows = {instance, *pending_siblings(session, self._cls)}
-
-        failures = run_async_or_sync(open_rows, open_rows_sync, rows, self._column_key)
+        failures = run_async_or_sync(open_rows, open_rows_sync, rows.values(), self._column_key)
 
         for row, error in failures:
             if row is instance:

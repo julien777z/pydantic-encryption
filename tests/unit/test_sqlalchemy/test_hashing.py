@@ -1,4 +1,5 @@
 from sqlalchemy.engine import Dialect
+
 from pydantic_encryption.integrations.sqlalchemy.hashing import SQLAlchemyHashedValue
 from pydantic_encryption.types import HashedValue
 
@@ -16,16 +17,16 @@ class TestHashedValue:
 
         result = self.type_adapter.hash("secret")
 
-        assert isinstance(result, bytes)
-        assert result != b"secret"
+        assert isinstance(result, HashedValue)
+        assert result.startswith(b"$argon2")
 
     def test_process_bind_param_hashes_value(self, sqlite_dialect: Dialect):
         """Test that binding a value hashes it before storage."""
 
         result = self.type_adapter.process_bind_param("secret", sqlite_dialect)
 
-        assert result is not None
-        assert result != b"secret"
+        assert isinstance(result, HashedValue)
+        assert result.startswith(b"$argon2")
 
     def test_process_bind_param_none_returns_none(self, sqlite_dialect: Dialect):
         """Test that binding None returns None."""

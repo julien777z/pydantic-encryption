@@ -1,7 +1,7 @@
 import importlib
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
-from pydantic_encryption.adapters.base import BlindIndexAdapter, EncryptionAdapter, HashingAdapter
+from pydantic_encryption.adapters.base import BlindIndexAdapter, EncryptionAdapter
 from pydantic_encryption.adapters.blind_index import make_blind_index
 from pydantic_encryption.adapters.encryption.fernet import FernetAdapter
 from pydantic_encryption.adapters.hashing.argon2 import Argon2Adapter
@@ -42,36 +42,29 @@ if TYPE_CHECKING:
     )
 
 
-LAZY_EXPORTS: dict[str, tuple[str, str]] = {
-    "AWSAdapter": ("pydantic_encryption.adapters.encryption.aws", "AWSAdapter"),
-    "DeferredDecryptMixin": ("pydantic_encryption.integrations.sqlalchemy", "DeferredDecryptMixin"),
-    "SQLAlchemyBlindIndexValue": ("pydantic_encryption.integrations.sqlalchemy", "SQLAlchemyBlindIndexValue"),
-    "SQLAlchemyEncryptedValue": ("pydantic_encryption.integrations.sqlalchemy", "SQLAlchemyEncryptedValue"),
-    "SQLAlchemyHashedValue": ("pydantic_encryption.integrations.sqlalchemy", "SQLAlchemyHashedValue"),
-    "SQLAlchemyPGEncryptedArray": (
-        "pydantic_encryption.integrations.sqlalchemy",
-        "SQLAlchemyPGEncryptedArray",
-    ),
-    "decrypt_pending_fields": ("pydantic_encryption.integrations.sqlalchemy", "decrypt_pending_fields"),
-    "decrypt_rows": ("pydantic_encryption.integrations.sqlalchemy", "decrypt_rows"),
-    "decrypt_values": ("pydantic_encryption.integrations.sqlalchemy", "decrypt_values"),
-    "finalize_sqlalchemy_session": (
-        "pydantic_encryption.integrations.sqlalchemy",
-        "finalize_sqlalchemy_session",
-    ),
+LAZY_EXPORTS: Final[dict[str, str]] = {
+    "AWSAdapter": "pydantic_encryption.adapters.encryption.aws",
+    "DeferredDecryptMixin": "pydantic_encryption.integrations.sqlalchemy",
+    "SQLAlchemyBlindIndexValue": "pydantic_encryption.integrations.sqlalchemy",
+    "SQLAlchemyEncryptedValue": "pydantic_encryption.integrations.sqlalchemy",
+    "SQLAlchemyHashedValue": "pydantic_encryption.integrations.sqlalchemy",
+    "SQLAlchemyPGEncryptedArray": "pydantic_encryption.integrations.sqlalchemy",
+    "decrypt_pending_fields": "pydantic_encryption.integrations.sqlalchemy",
+    "decrypt_rows": "pydantic_encryption.integrations.sqlalchemy",
+    "decrypt_values": "pydantic_encryption.integrations.sqlalchemy",
+    "finalize_sqlalchemy_session": "pydantic_encryption.integrations.sqlalchemy",
 }
 
 
 def __getattr__(name: str) -> object:
     """Lazy-load optional symbols (SQLAlchemy / AWS) so the package imports without those extras."""
 
-    target = LAZY_EXPORTS.get(name)
-    if target is None:
+    module_name = LAZY_EXPORTS.get(name)
+
+    if module_name is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-    module_name, attr = target
-
-    return getattr(importlib.import_module(module_name), attr)
+    return getattr(importlib.import_module(module_name), name)
 
 
 __all__ = [
@@ -97,7 +90,6 @@ __all__ = [
     "FernetAdapter",
     "Argon2Adapter",
     "EncryptionAdapter",
-    "HashingAdapter",
     "BlindIndexAdapter",
     "AWSAdapter",
     "SQLAlchemyBlindIndexValue",

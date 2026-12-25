@@ -21,7 +21,6 @@ from pydantic_encryption.adapters.base import EncryptionAdapter, encode_text
 from pydantic_encryption.config import settings
 from pydantic_encryption.models.kms import (
     DataKey,
-    DataKeyDecryptRequest,
     GeneratedDataKey,
     HeldDataKey,
     KMSClient,
@@ -37,42 +36,31 @@ NONCE_LENGTH: Final[int] = 12
 DATA_KEY_SPEC: Final[str] = "AES_256"
 
 
-def to_bytes(ciphertext: bytes | str | EncryptedValue) -> bytes:
-    """Coerce decrypt() inputs to raw bytes preserving every original byte value 1:1."""
-
-    if isinstance(ciphertext, str):
-        return ciphertext.encode("latin-1")
-
-    return bytes(ciphertext)
-
-
 def kms_client_options() -> KMSClientOptions:
     """Return the boto3 KMS client options: the configured region, credentials and transport bounds."""
 
-    has_key = settings.AWS_KMS_KEY_ARN or settings.AWS_KMS_ENCRYPT_KEY_ARN or settings.AWS_KMS_DECRYPT_KEY_ARN
-
-    if not (
-        has_key
-        and settings.AWS_KMS_REGION
-        and settings.AWS_KMS_ACCESS_KEY_ID
-        and settings.AWS_KMS_SECRET_ACCESS_KEY
-    ):
-        raise ValueError(
-            "AWS KMS requires AWS_KMS_REGION, AWS_KMS_ACCESS_KEY_ID, "
-            "AWS_KMS_SECRET_ACCESS_KEY, and at least one key ARN "
-            "(AWS_KMS_KEY_ARN, AWS_KMS_ENCRYPT_KEY_ARN, or AWS_KMS_DECRYPT_KEY_ARN) to be set."
-        )
+    region_name, access_key_id, secret_access_key = settings.require_aws_kms_access()
 
     return KMSClientOptions(
-        region_name=settings.AWS_KMS_REGION,
-        aws_access_key_id=settings.AWS_KMS_ACCESS_KEY_ID,
-        aws_secret_access_key=settings.AWS_KMS_SECRET_ACCESS_KEY,
+        region_name=region_name,
+        aws_access_key_id=access_key_id,
+        aws_secret_access_key=secret_access_key,
         config=Config(
             connect_timeout=settings.AWS_KMS_CONNECT_TIMEOUT_SECONDS,
             read_timeout=settings.AWS_KMS_READ_TIMEOUT_SECONDS,
             retries={"mode": "standard", "total_max_attempts": settings.AWS_KMS_MAX_ATTEMPTS},
         ),
     )
+
+
+def refuse_model_key(key: str | None) -> None:
+    """Refuse a key passed to an adapter whose keys come from KMS."""
+
+    if key is not None:
+        raise ValueError(
+            "AWS KMS seals under the configured key ARN and cannot use an encryption_key; "
+            "remove it, or set encryption_method to fernet."
+        )
 
 
 def seal(
@@ -100,8 +88,13 @@ def unseal(plaintext_data_key: bytes, nonce: bytes, sealed: bytes, associated_da
     return AESGCM(plaintext_data_key).decrypt(nonce, sealed, associated_data).decode("utf-8")
 
 
-def open(blob: bytes) -> tuple[bytes, bytes, bytes]:
+def split_envelope(ciphertext: bytes | str) -> tuple[bytes, bytes, bytes]:
     """Validate the envelope header and split into ``(wrapped_data_key, nonce, sealed)``."""
+
+    if isinstance(ciphertext, str):
+        raise TypeError("An AWS KMS envelope is binary, so its ciphertext must be bytes, not str.")
+
+    blob = bytes(ciphertext)
 
     if len(blob) < HEADER_LENGTH:
         raise ValueError("Ciphertext is too short to be a valid AWS KMS envelope.")
@@ -158,16 +151,15 @@ class AWSAdapter(EncryptionAdapter):
         return arn
 
     @classmethod
-    def decrypt_kwargs(cls, wrapped_data_key: bytes) -> DataKeyDecryptRequest:
-        """Build ``KMS.Decrypt`` kwargs, scoping by KeyId when one is configured."""
+    def decrypt_arn(cls) -> str:
+        """Return the decryption ARN, refusing a configuration that names none."""
 
-        kwargs = DataKeyDecryptRequest(CiphertextBlob=wrapped_data_key)
-        decrypt_arn = settings.AWS_KMS_DECRYPT_KEY_ARN or settings.AWS_KMS_KEY_ARN
+        arn = settings.AWS_KMS_DECRYPT_KEY_ARN or settings.AWS_KMS_KEY_ARN
 
-        if decrypt_arn:
-            kwargs["KeyId"] = decrypt_arn
+        if not arn:
+            raise ValueError("decrypt() requires AWS_KMS_KEY_ARN or AWS_KMS_DECRYPT_KEY_ARN.")
 
-        return kwargs
+        return arn
 
     @classmethod
     def client(cls) -> KMSClient:
@@ -377,7 +369,7 @@ class AWSAdapter(EncryptionAdapter):
             return pending.result()
 
         try:
-            response = cls.client().decrypt(**cls.decrypt_kwargs(wrapped))
+            response = cls.client().decrypt(CiphertextBlob=wrapped, KeyId=cls.decrypt_arn())
             plaintext = response["Plaintext"]
 
             cls.remember_unwrapped_key(wrapped, plaintext)
@@ -432,6 +424,8 @@ class AWSAdapter(EncryptionAdapter):
     ) -> EncryptedValue:
         """Seal plaintext under the held data key, bound to its associated data."""
 
+        refuse_model_key(key)
+
         if isinstance(plaintext, EncryptedValue):
             return plaintext
 
@@ -448,6 +442,8 @@ class AWSAdapter(EncryptionAdapter):
         associated_data: bytes,
     ) -> EncryptedValue:
         """Seal plaintext, generating a data key off the event loop only when one is needed."""
+
+        refuse_model_key(key)
 
         if isinstance(plaintext, EncryptedValue):
             return plaintext
@@ -466,7 +462,9 @@ class AWSAdapter(EncryptionAdapter):
     ) -> str:
         """Open a sealed value, bound to its associated data."""
 
-        wrapped, nonce, sealed = open(to_bytes(ciphertext))
+        refuse_model_key(key)
+
+        wrapped, nonce, sealed = split_envelope(ciphertext)
 
         return unseal(cls.unwrapped_key(wrapped), nonce, sealed, associated_data)
 
@@ -480,7 +478,9 @@ class AWSAdapter(EncryptionAdapter):
     ) -> str:
         """Open a sealed value, unwrapping its data key off the event loop only when one is needed."""
 
-        wrapped, nonce, sealed = open(to_bytes(ciphertext))
+        refuse_model_key(key)
+
+        wrapped, nonce, sealed = split_envelope(ciphertext)
 
         return unseal(await cls.async_unwrapped_key(wrapped), nonce, sealed, associated_data)
 

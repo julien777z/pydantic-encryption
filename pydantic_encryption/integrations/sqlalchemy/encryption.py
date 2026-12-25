@@ -1,10 +1,6 @@
 from collections.abc import Sequence
 from typing import Self, overload
 
-from pydantic_encryption.lazy import require_optional_dependency
-
-require_optional_dependency("sqlalchemy", "sqlalchemy")
-
 from sqlalchemy import Column, Table
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.engine import Dialect
@@ -36,6 +32,8 @@ class ContextBoundType(BinaryColumnType[ColumnValueT]):
         sealed_at: ColumnLocation | None = None,
         **kwargs: object,
     ) -> None:
+        """Declare the context, or leave it to the column this type is attached to."""
+
         super().__init__(*args, **kwargs)
 
         if context is not None and sealed_at is not None:
@@ -115,16 +113,18 @@ class SQLAlchemyEncryptedValue(ContextBoundType[EncryptableValue]):
     """SQLAlchemy column type that encrypts on write and decrypts on read, binding cells to ``context``."""
 
     cache_ok: bool | None = True
-    deferred: bool = False
 
     def __init__(
         self,
         context: str | bytes | None = None,
         row_bound: bool = False,
+        deferred: bool = False,
         *args: object,
         sealed_at: ColumnLocation | None = None,
         **kwargs: object,
     ) -> None:
+        """Declare the context, whether each row binds its own, and whether values load still sealed."""
+
         if row_bound and sealed_at is not None and not sealed_at.schema_name:
             raise ValueError(
                 f"Column {sealed_at.table}.{sealed_at.column} binds each row separately, but the location it "
@@ -134,6 +134,7 @@ class SQLAlchemyEncryptedValue(ContextBoundType[EncryptableValue]):
 
         super().__init__(context, *args, sealed_at=sealed_at, **kwargs)
         self.row_bound: bool = row_bound
+        self.deferred: bool = deferred
 
     def bind_table(self, column: Column[EncryptableValue], table: Table) -> None:
         """Bind the column, refusing row binding on a table whose rows could read like another location."""
@@ -249,6 +250,8 @@ class SQLAlchemyPGEncryptedArray(ContextBoundType[list[EncryptableValue | None]]
     def __init__(
         self, context: str | bytes | None = None, *, sealed_at: ColumnLocation | None = None
     ) -> None:
+        """Declare the context every element binds to."""
+
         super().__init__(context, sealed_at=sealed_at)
         self.element_type: SQLAlchemyEncryptedValue = SQLAlchemyEncryptedValue(context, sealed_at=sealed_at)
 

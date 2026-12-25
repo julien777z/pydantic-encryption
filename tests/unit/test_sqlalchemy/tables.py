@@ -5,7 +5,14 @@ from typing import Self
 
 from sqlalchemy import ForeignKey, Integer, String, Uuid, func
 from sqlalchemy.engine.default import DefaultExecutionContext
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import (
+    DeclarativeBase,
+    Mapped,
+    MappedAsDataclass,
+    attribute_keyed_dict,
+    mapped_column,
+    relationship,
+)
 
 from pydantic_encryption.integrations.sqlalchemy import DeferredDecryptMixin
 from pydantic_encryption.integrations.sqlalchemy.blind_index import SQLAlchemyBlindIndexValue
@@ -13,8 +20,8 @@ from pydantic_encryption.integrations.sqlalchemy.encryption import (
     SQLAlchemyEncryptedValue,
     SQLAlchemyPGEncryptedArray,
 )
-from pydantic_encryption.models.column_location import ColumnLocation
 from pydantic_encryption.integrations.sqlalchemy.hashing import SQLAlchemyHashedValue
+from pydantic_encryption.models.column_location import ColumnLocation
 from pydantic_encryption.types import BlindIndexMethod
 from tests.models.records import SampleRecord
 from tests.unit.test_sqlalchemy.utils import encrypt_through_column
@@ -287,11 +294,57 @@ class LiteralRecord(RecordBase):
     )
 
 
-class UnmappedRow:
-    """Object standing in for a row loaded outside the ORM."""
+class Folder(RecordBase, DeferredDecryptMixin):
+    """Parent row holding its entries in a dictionary keyed by name."""
 
-    def __init__(self, secret: str | None = None) -> None:
-        self.secret = secret
+    __tablename__ = "folders"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    entries: Mapped[dict[str, "FolderEntry"]] = relationship(
+        collection_class=attribute_keyed_dict("name"), cascade="all, delete-orphan"
+    )
+
+
+class FolderEntry(RecordBase, DeferredDecryptMixin):
+    """Child row reached through its folder's dictionary."""
+
+    __tablename__ = "folder_entries"
+
+    name: Mapped[str] = mapped_column(String, primary_key=True)
+    folder_id: Mapped[int] = mapped_column(ForeignKey("folders.id"))
+    secret: Mapped[str | None] = mapped_column(SQLAlchemyEncryptedValue(), nullable=True, default=None)
+
+    @classmethod
+    def sealed(cls, name: str, secret: str) -> Self:
+        """Build an entry holding a secret encrypted under its column."""
+
+        return cls(name=name, secret=encrypt_through_column(cls.__table__.c.secret, secret))
+
+
+class ChainNode(RecordBase, DeferredDecryptMixin):
+    """Row pointing at a parent of its own class."""
+
+    __tablename__ = "chain_nodes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    parent_id: Mapped[int | None] = mapped_column(ForeignKey("chain_nodes.id"), nullable=True, default=None)
+    secret: Mapped[str | None] = mapped_column(SQLAlchemyEncryptedValue(), nullable=True, default=None)
+    parent: Mapped["ChainNode | None"] = relationship(remote_side=[id])
+
+
+class DataclassBase(MappedAsDataclass, RecordBase):
+    """Base whose rows are dataclasses, which compare by value and cannot be hashed."""
+
+    __abstract__ = True
+
+
+class DataclassRow(DataclassBase, DeferredDecryptMixin):
+    """Deferred row mapped as a dataclass."""
+
+    __tablename__ = "dataclass_rows"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    secret: Mapped[str | None] = mapped_column(SQLAlchemyEncryptedValue(), nullable=True, default=None)
 
 
 class ContextBase(DeclarativeBase):

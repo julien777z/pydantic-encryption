@@ -1,17 +1,13 @@
 import re
 import uuid
 from collections.abc import Iterable, Mapping
-from typing import Final, TypeVar
+from typing import Final, TypeAlias, TypeVar
 from weakref import WeakSet
 
-from pydantic_encryption.lazy import require_optional_dependency
-
-require_optional_dependency("sqlalchemy", "sqlalchemy")
-
 from sqlalchemy import CHAR, NCHAR, ColumnElement, Enum, Integer, String, Table, Uuid
-from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.engine import Dialect
-from sqlalchemy.orm import Mapper, Session
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstanceState, Mapper, Session
 from sqlalchemy.orm.attributes import instance_state, set_committed_value
 from sqlalchemy.types import TypeEngine
 
@@ -20,24 +16,26 @@ from pydantic_encryption.serialization import EncryptableValue
 PENDING_DECRYPT_KEY: Final[str] = "__pydantic_encryption_pending_decrypt__"
 CANONICAL_INTEGER_PATTERN: Final[re.Pattern[str]] = re.compile(r"0|-?[1-9][0-9]*")
 
+PendingBucket: TypeAlias = dict[type[object], WeakSet[InstanceState[object]]]
+
 MappedT = TypeVar("MappedT")
 
 
 def read_raw_cell(row: object, column_key: str) -> object:
-    """Read a column's stored value from ORM state, bypassing attribute descriptors."""
+    """Read a mapped row's stored value from ORM state, bypassing attribute descriptors."""
 
-    state = sa_inspect(row, raiseerr=False)
-
-    if state is not None and hasattr(state, "dict"):
-        return state.dict.get(column_key)
-
-    return getattr(row, column_key, None)
+    return instance_state(row).dict.get(column_key)
 
 
 def set_decrypted(row: object, column_key: str, plaintext: EncryptableValue) -> None:
-    """Commit a decrypted value on a row without marking it dirty for the next flush."""
+    """Store a decrypted value on a row, keeping an unflushed assignment due for the next flush."""
 
-    set_committed_value(row, column_key, plaintext)
+    state = instance_state(row)
+
+    if column_key in state.committed_state:
+        state.dict[column_key] = plaintext
+    else:
+        set_committed_value(row, column_key, plaintext)
 
 
 def names_row_key(column_type: TypeEngine[object]) -> bool:
@@ -151,19 +149,29 @@ def sealed_row_key(mapper: Mapper[MappedT], instance: MappedT) -> list[str]:
     if identity is None:
         return row_key(mapper, instance)
 
-    return [row_key_segment(column, value) for column, value in zip(mapper.primary_key, identity)]
+    return [
+        row_key_segment(column, value) for column, value in zip(mapper.primary_key, identity, strict=True)
+    ]
+
+
+def held_rows(session: Session | AsyncSession, states: Iterable[InstanceState[object]]) -> list[object]:
+    """Return the live rows of the given states that the session still holds."""
+
+    return [row for state in states if (row := state.obj()) is not None and row in session]
 
 
 def pending_siblings(session: Session, cls: type[object]) -> list[object]:
     """Return pending-decrypt instances of ``cls`` bucketed in ``session`` that it still holds."""
 
-    bucket: dict[type[object], WeakSet[object]] = session.info.get(PENDING_DECRYPT_KEY) or {}
+    bucket: PendingBucket = session.info.get(PENDING_DECRYPT_KEY) or {}
 
-    return [row for row in bucket.get(cls) or () if row in session]
+    return held_rows(session, bucket.get(cls) or ())
 
 
 __all__ = [
     "PENDING_DECRYPT_KEY",
+    "PendingBucket",
+    "held_rows",
     "names_row_key",
     "pending_siblings",
     "read_raw_cell",

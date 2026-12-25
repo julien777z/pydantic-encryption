@@ -1,25 +1,25 @@
 from typing import Final
 
-CONTEXT_SEPARATOR: Final[str] = "."
-CONTEXT_ESCAPE: Final[str] = "\\"
-FIELD_CONTEXT_TAG: Final[bytes] = f"{CONTEXT_ESCAPE}field".encode("utf-8")
-DECLARED_CONTEXT_TAG: Final[bytes] = f"{CONTEXT_ESCAPE}declared".encode("utf-8")
+CONTEXT_SEPARATOR: Final[bytes] = b"."
+CONTEXT_ESCAPE: Final[bytes] = b"\\"
+FIELD_CONTEXT_TAG: Final[bytes] = CONTEXT_ESCAPE + b"field"
+DECLARED_CONTEXT_TAG: Final[bytes] = CONTEXT_ESCAPE + b"declared"
 
 
 def escape_context_segment(segment: str | bytes) -> bytes:
     """Return one segment with the separator escaped, so no two segment lists share a context."""
 
     encoded = segment.encode("utf-8") if isinstance(segment, str) else segment
-    escape = CONTEXT_ESCAPE.encode("utf-8")
-    separator = CONTEXT_SEPARATOR.encode("utf-8")
 
-    return encoded.replace(escape, escape * 2).replace(separator, escape + separator)
+    return encoded.replace(CONTEXT_ESCAPE, CONTEXT_ESCAPE * 2).replace(
+        CONTEXT_SEPARATOR, CONTEXT_ESCAPE + CONTEXT_SEPARATOR
+    )
 
 
 def join_context_segments(*segments: str | bytes) -> bytes:
     """Return the context naming the location its segments identify."""
 
-    return CONTEXT_SEPARATOR.encode("utf-8").join(escape_context_segment(segment) for segment in segments)
+    return CONTEXT_SEPARATOR.join(escape_context_segment(segment) for segment in segments)
 
 
 def derive_column_context(table_name: str, column_name: str, *, schema: str | None = None) -> bytes:
@@ -40,7 +40,7 @@ def append_row_key(column_context: bytes, *row_key: str) -> bytes:
     if not row_key:
         raise ValueError("A row-bound cell needs the primary key naming its row.")
 
-    return CONTEXT_SEPARATOR.encode("utf-8").join((column_context, join_context_segments(*row_key)))
+    return CONTEXT_SEPARATOR.join((column_context, join_context_segments(*row_key)))
 
 
 def derive_row_context(table_name: str, column_name: str, *row_key: str, schema: str) -> bytes:
@@ -58,7 +58,7 @@ def derive_row_context(table_name: str, column_name: str, *row_key: str, schema:
 def derive_field_context(module_name: str, qualified_name: str, field_name: str) -> bytes:
     """Return the context a model field binds its ciphertext to, led by an escape no escaped name produces."""
 
-    return CONTEXT_SEPARATOR.encode("utf-8").join(
+    return CONTEXT_SEPARATOR.join(
         (FIELD_CONTEXT_TAG, join_context_segments(module_name, qualified_name, field_name))
     )
 
@@ -66,4 +66,4 @@ def derive_field_context(module_name: str, qualified_name: str, field_name: str)
 def derive_declared_context(name: str | bytes) -> bytes:
     """Return the context a declared name binds to, led by an escape no derived context starts with."""
 
-    return CONTEXT_SEPARATOR.encode("utf-8").join((DECLARED_CONTEXT_TAG, escape_context_segment(name)))
+    return CONTEXT_SEPARATOR.join((DECLARED_CONTEXT_TAG, escape_context_segment(name)))

@@ -1,7 +1,7 @@
 import asyncio
 import contextvars
 import sys
-from collections.abc import Coroutine, Iterable, Mapping
+from collections.abc import Coroutine, Mapping
 from typing import ClassVar, Never, Self
 
 from pydantic_super_model import AnnotatedFieldInfo, SuperModelMixin, SuperModelPydanticMixin
@@ -10,7 +10,6 @@ from pydantic_encryption.adapters.base import BlindIndexAdapter, EncryptionAdapt
 from pydantic_encryption.adapters.blind_index.factory import resolve_blind_index_key
 from pydantic_encryption.adapters.hashing.argon2 import Argon2Adapter
 from pydantic_encryption.adapters.registry import configured_encryption_backend, get_blind_index_backend
-from pydantic_encryption.config import settings
 from pydantic_encryption.context import derive_field_context
 from pydantic_encryption.normalization import normalize_value
 from pydantic_encryption.serialization import async_decode_value, decode_value, encode_value
@@ -28,8 +27,8 @@ if sys.version_info >= (3, 14):
 
 __all__ = ["BaseModel", "SecureModel"]
 
-defer_crypto_to_async: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "defer_crypto_to_async", default=False
+deferred_models: contextvars.ContextVar[list["SecureModel"] | None] = contextvars.ContextVar(
+    "deferred_models", default=None
 )
 
 
@@ -66,6 +65,8 @@ class SecureModel(SuperModelMixin):
         blind_index_key: str | None = None,
         **kwargs: object,
     ) -> None:
+        """Record the encryption settings a model declares."""
+
         super().__init_subclass__(**kwargs)
 
         if encryption_method is not None:
@@ -78,30 +79,6 @@ class SecureModel(SuperModelMixin):
 
         if blind_index_key is not None:
             cls._blind_index_key = blind_index_key
-
-    @classmethod
-    def resolve_encryption_key(cls) -> str | None:
-        """Return the per-class override or the ENCRYPTION_KEY env value."""
-
-        return cls._encryption_key or settings.ENCRYPTION_KEY
-
-    @property
-    def pending_encryption_fields(self) -> dict[str, AnnotatedFieldInfo]:
-        """Return fields annotated with ``Encrypted``."""
-
-        return self.get_annotated_fields(Encrypted)
-
-    @property
-    def pending_hash_fields(self) -> dict[str, AnnotatedFieldInfo]:
-        """Return fields annotated with ``Hashed``."""
-
-        return self.get_annotated_fields(Hashed)
-
-    @property
-    def pending_blind_index_fields(self) -> dict[str, AnnotatedFieldInfo]:
-        """Return fields annotated with ``BlindIndex``."""
-
-        return self.get_annotated_fields(BlindIndex)
 
     @staticmethod
     def nonempty_field_values(fields: dict[str, AnnotatedFieldInfo]) -> dict[str, object]:
@@ -134,42 +111,23 @@ class SecureModel(SuperModelMixin):
     ) -> tuple[type[EncryptionAdapter], str | None, dict[str, object]] | None:
         """Resolve encryption backend/key and collect field values."""
 
-        fields = self.nonempty_field_values(self.pending_encryption_fields)
+        fields = self.nonempty_field_values(self.get_annotated_fields(Encrypted))
 
         if not fields:
             return None
 
-        backend = configured_encryption_backend(self._encryption_method)
-        key = self.resolve_encryption_key()
+        return configured_encryption_backend(self._encryption_method), self._encryption_key, fields
 
-        return backend, key, fields
-
-    def collect_hash_fields(self) -> dict[str, str | bytes] | None:
+    def collect_hash_fields(self) -> dict[str, str | bytes]:
         """Collect non-``None`` values for fields annotated with ``Hashed``."""
 
-        fields = self.text_field_values(self.nonempty_field_values(self.pending_hash_fields))
+        return self.text_field_values(self.nonempty_field_values(self.get_annotated_fields(Hashed)))
 
-        return fields or None
-
-    def normalize_blind_index_value(self, annotation: BlindIndex, value: str | bytes) -> str:
-        """Decode bytes to str and apply the annotation's normalization flags."""
-
-        if isinstance(value, bytes):
-            value = value.decode("utf-8")
-
-        return normalize_value(value, annotation.normalization_flags)
-
-    def collect_blind_index_tasks(
-        self,
-    ) -> list[tuple[str, type[BlindIndexAdapter], str, bytes]] | None:
+    def collect_blind_index_tasks(self) -> list[tuple[str, type[BlindIndexAdapter], str | bytes, bytes]]:
         """Return ``(field_name, backend, normalized_value, key_bytes)`` tuples."""
 
-        fields = self.pending_blind_index_fields
-
-        if not fields:
-            return None
-
-        tasks: list[tuple[str, type[BlindIndexAdapter], str, bytes]] = []
+        fields = self.get_annotated_fields(BlindIndex)
+        tasks: list[tuple[str, type[BlindIndexAdapter], str | bytes, bytes]] = []
         key_bytes: bytes | None = None
 
         for field_name, value in self.text_field_values(self.nonempty_field_values(fields)).items():
@@ -181,7 +139,7 @@ class SecureModel(SuperModelMixin):
             if not isinstance(annotation, BlindIndex):
                 raise TypeError(f"Field {field_name!r} must be annotated with a BlindIndex(...) instance.")
 
-            normalized = self.normalize_blind_index_value(annotation, value)
+            normalized = normalize_value(value, annotation.normalization_flags)
 
             if key_bytes is None:
                 key_bytes = resolve_blind_index_key(self._blind_index_key)
@@ -190,7 +148,7 @@ class SecureModel(SuperModelMixin):
 
             tasks.append((field_name, backend, normalized, key_bytes))
 
-        return tasks or None
+        return tasks
 
     async def async_apply(self, items: list[tuple[str, Coroutine[object, Never, object]]]) -> None:
         """Await each coroutine under a TaskGroup and ``setattr`` its result onto ``self``."""
@@ -241,23 +199,13 @@ class SecureModel(SuperModelMixin):
     def hash_data(self) -> None:
         """Hash fields annotated with ``Hashed`` in-place."""
 
-        fields = self.collect_hash_fields()
-
-        if fields is None:
-            return
-
-        for field_name, value in fields.items():
+        for field_name, value in self.collect_hash_fields().items():
             setattr(self, field_name, Argon2Adapter.hash(value))
 
     def blind_index_data(self) -> None:
         """Compute blind indexes for fields annotated with ``BlindIndex`` in-place."""
 
-        tasks = self.collect_blind_index_tasks()
-
-        if tasks is None:
-            return
-
-        for field_name, backend, value, key_bytes in tasks:
+        for field_name, backend, value, key_bytes in self.collect_blind_index_tasks():
             setattr(self, field_name, backend.compute_blind_index(value, key_bytes))
 
     def decrypt_data(self) -> Self:
@@ -301,25 +249,17 @@ class SecureModel(SuperModelMixin):
     async def async_hash_data(self) -> None:
         """Asynchronously hash fields annotated with ``Hashed``."""
 
-        fields = self.collect_hash_fields()
-
-        if fields is None:
-            return
-
-        await self.async_apply([(name, Argon2Adapter.async_hash(val)) for name, val in fields.items()])
+        await self.async_apply(
+            [(name, Argon2Adapter.async_hash(val)) for name, val in self.collect_hash_fields().items()]
+        )
 
     async def async_blind_index_data(self) -> None:
         """Asynchronously compute blind indexes for fields annotated with ``BlindIndex``."""
 
-        tasks = self.collect_blind_index_tasks()
-
-        if tasks is None:
-            return
-
         await self.async_apply(
             [
                 (name, backend.async_compute_blind_index(value, key_bytes))
-                for name, backend, value, key_bytes in tasks
+                for name, backend, value, key_bytes in self.collect_blind_index_tasks()
             ]
         )
 
@@ -346,46 +286,32 @@ class SecureModel(SuperModelMixin):
 
         return self
 
+    def defer_crypto(self) -> bool:
+        """Leave this model to the async construction in progress, returning whether there is one."""
+
+        models = deferred_models.get()
+
+        if models is None:
+            return False
+
+        models.append(self)
+
+        return True
+
     def default_post_init(self) -> None:
         """Post-initialization hook that runs sync encrypt + hash + blind-index."""
 
-        if defer_crypto_to_async.get():
+        if self.defer_crypto():
             return
 
         self.encrypt_data()
         self.hash_data()
         self.blind_index_data()
 
-    @staticmethod
-    async def async_post_init_nested(value: object) -> None:
-        """Recursively run ``async_post_init`` on nested ``SecureModel`` instances."""
-
-        if isinstance(value, SecureModel):
-            await value.async_post_init()
-
-            return
-
-        if isinstance(value, dict):
-            children: Iterable[object] = value.values()
-        elif isinstance(value, (list, tuple, set, frozenset)):
-            children = value
-        else:
-            return
-
-        async with asyncio.TaskGroup() as tg:
-            for child in children:
-                tg.create_task(SecureModel.async_post_init_nested(child))
-
     async def async_post_init(self) -> None:
-        """Run async encrypt + hash + blind-index, including on nested models."""
+        """Run async encrypt + hash + blind-index on this model's own fields."""
 
         async with asyncio.TaskGroup() as tg:
-            for name in getattr(type(self), "model_fields", {}):
-                value = getattr(self, name, None)
-
-                if value is not None:
-                    tg.create_task(self.async_post_init_nested(value))
-
             tg.create_task(self.async_encrypt_data())
             tg.create_task(self.async_hash_data())
             tg.create_task(self.async_blind_index_data())
@@ -400,17 +326,36 @@ class BaseModel(SuperModelPydanticMixin, SecureModel):
         self.default_post_init()
         super().model_post_init(context)
 
+    def __copy__(self) -> Self:
+        """Copy the model, leaving a copy made during async construction to it."""
+
+        duplicate = super().__copy__()
+        duplicate.defer_crypto()
+
+        return duplicate
+
+    def __deepcopy__(self, memo: dict[int, object] | None = None) -> Self:
+        """Deep-copy the model, leaving a copy made during async construction to it."""
+
+        duplicate = super().__deepcopy__(memo)
+        duplicate.defer_crypto()
+
+        return duplicate
+
     @classmethod
     async def async_init(cls, /, **data: object) -> Self:
         """Construct a model with async encryption, hashing, and blind indexing."""
 
-        token = defer_crypto_to_async.set(True)
+        models: list[SecureModel] = []
+        token = deferred_models.set(models)
 
         try:
             instance = cls(**data)
         finally:
-            defer_crypto_to_async.reset(token)
+            deferred_models.reset(token)
 
-        await instance.async_post_init()
+        async with asyncio.TaskGroup() as tg:
+            for model in models:
+                tg.create_task(model.async_post_init())
 
         return instance

@@ -4,9 +4,9 @@ from unittest.mock import patch
 
 import pytest
 from cryptography.fernet import InvalidToken
-from sqlalchemy import CHAR, DateTime, Numeric, String, Uuid, insert, literal
+from sqlalchemy import CHAR, DateTime, Numeric, String, Uuid, insert
 from sqlalchemy import inspect as sa_inspect
-from sqlalchemy import select
+from sqlalchemy import literal, select
 from sqlalchemy.engine import Dialect
 from sqlalchemy.exc import StatementError
 from sqlalchemy.orm import (
@@ -25,7 +25,6 @@ from sqlalchemy.types import TypeEngine
 from pydantic_encryption.adapters.encryption.fernet import FernetAdapter
 from pydantic_encryption.context import derive_row_context
 from pydantic_encryption.integrations.sqlalchemy import DeferredDecryptMixin
-from pydantic_encryption.integrations.sqlalchemy.deferred import install_descriptors
 from pydantic_encryption.integrations.sqlalchemy.descriptor import DecryptOnAccessDescriptor
 from pydantic_encryption.integrations.sqlalchemy.encryption import SQLAlchemyEncryptedValue
 from pydantic_encryption.integrations.sqlalchemy.state import (
@@ -95,15 +94,6 @@ class TestDeferredDecryptMixin:
         assert not isinstance(Organization.__dict__["name"], DecryptOnAccessDescriptor)
         assert not isinstance(Organization.__dict__["id"], DecryptOnAccessDescriptor)
 
-    def test_second_install_keeps_descriptor(self):
-        """Test that installing again does not wrap an already wrapped attribute."""
-
-        installed = Organization.__dict__["secret"]
-
-        install_descriptors(sa_inspect(Organization), Organization)
-
-        assert Organization.__dict__["secret"] is installed
-
     def test_load_collects_into_session_bucket(self, sqlite_session: Session):
         """Test that queried instances join their session's bucket once each, grouped by class."""
 
@@ -117,9 +107,9 @@ class TestDeferredDecryptMixin:
         sqlite_session.refresh(rows[0])
         bucket = sqlite_session.info[PENDING_DECRYPT_KEY]
 
-        assert set(bucket[SecretRow]) == set(rows)
+        assert {state.obj() for state in bucket[SecretRow]} == set(rows)
         assert len(bucket[SecretRow]) == 2
-        assert set(bucket[PayloadRow]) == {payload}
+        assert {state.obj() for state in bucket[PayloadRow]} == {payload}
 
     @pytest.mark.parametrize(
         ("row_class", "key"),

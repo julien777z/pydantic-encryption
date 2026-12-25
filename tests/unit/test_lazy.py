@@ -1,18 +1,42 @@
 import importlib
+import subprocess
+import sys
 
 import pytest
 
 from pydantic_encryption.integrations.sqlalchemy import finalize_sqlalchemy_session
 from pydantic_encryption.lazy import require_optional_dependency
+from tests.unit.utils import BLOCKED_SQLALCHEMY_IMPORT_SCRIPT
 
 
 class TestLazyImports:
     """Test the optional dependencies and submodules that are imported only when first needed."""
 
-    def test_installed_dependency_returned(self):
-        """Test that an installed module is handed back to the caller."""
+    @pytest.mark.parametrize(
+        "module",
+        [
+            "async_bridge",
+            "binary",
+            "blind_index",
+            "bulk",
+            "deferred",
+            "descriptor",
+            "encryption",
+            "hashing",
+            "state",
+        ],
+    )
+    def test_integration_without_sqlalchemy_names_extra(self, module: str):
+        """Test that importing any integration module without SQLAlchemy names the extra that provides it."""
 
-        assert require_optional_dependency("json", "json").__name__ == "json"
+        result = subprocess.run(
+            [sys.executable, "-c", BLOCKED_SQLALCHEMY_IMPORT_SCRIPT.format(module=module)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        assert result.returncode == 0, result.stderr
 
     def test_absent_dependency_names_extra_to_install(self):
         """Test that a missing module raises an error naming the extra that provides it."""

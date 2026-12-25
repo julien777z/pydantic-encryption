@@ -4,7 +4,7 @@ from argon2 import PasswordHasher
 from sqlalchemy import insert, select, text
 from sqlalchemy.orm import Session
 
-from tests.integration.database import Record
+from tests.integration.database.tables import Record
 from tests.models.records import SampleRecord
 
 

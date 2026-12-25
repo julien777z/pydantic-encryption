@@ -1,9 +1,5 @@
 from typing import Final, Protocol, TypeVar
 
-from pydantic_encryption.lazy import require_optional_dependency
-
-require_optional_dependency("sqlalchemy", "sqlalchemy")
-
 from sqlalchemy.engine import Dialect
 from sqlalchemy.exc import CompileError
 from sqlalchemy.types import LargeBinary, TypeDecorator, TypeEngine
@@ -23,7 +19,10 @@ BINARY_LITERAL_TEMPLATES: Final[dict[str, str]] = {
 class BinaryLiteralRenderer(Protocol):
     """Renderer of one stored value as SQL literal text."""
 
-    def __call__(self, value: bytes | None) -> str: ...
+    def __call__(self, value: bytes | None) -> str:
+        """Render the value."""
+
+        ...
 
 
 class BinaryStorage(TypeDecorator[bytes]):

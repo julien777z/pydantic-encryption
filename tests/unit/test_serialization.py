@@ -1,10 +1,36 @@
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
+from enum import Enum
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from pydantic_encryption.serialization import EncryptableValue, TypePrefix, decode_value, encode_value
+
+
+class MixedText(str, Enum):
+    """Text enum whose members print as their names."""
+
+    MEMBER = "sample"
+
+
+class MixedInteger(int, Enum):
+    """Integer enum whose members print as their names."""
+
+    MEMBER = 7
+
+
+class MixedFloat(float, Enum):
+    """Float enum whose members print as their names."""
+
+    MEMBER = 1.5
+
+
+class MixedDecimal(Decimal, Enum):
+    """Decimal enum whose members print as their names."""
+
+    MEMBER = "1.50"
 
 
 class TestSerialization:
@@ -95,16 +121,39 @@ class TestSerialization:
         with pytest.raises(TypeError, match=repr(type(value).__name__)):
             encode_value(value)
 
-    @pytest.mark.parametrize("encoded", ["", ":secret data"], ids=["empty", "empty-version"])
-    def test_versionless_string_decodes_to_itself(self, encoded: str):
-        """Test that a string with nothing before its first separator is returned unchanged."""
+    @pytest.mark.parametrize(
+        ("value", "plain"),
+        [
+            (MixedText.MEMBER, "sample"),
+            (MixedInteger.MEMBER, 7),
+            (MixedFloat.MEMBER, 1.5),
+            (MixedDecimal.MEMBER, Decimal("1.50")),
+        ],
+        ids=["str", "int", "float", "decimal"],
+    )
+    def test_enum_member_encodes_as_its_value(self, value: EncryptableValue, plain: EncryptableValue):
+        """Test that an enum member mixed with an encryptable type is stored as its value, not its name."""
 
-        assert decode_value(encoded) == encoded
+        assert encode_value(value) == encode_value(plain)
+        assert decode_value(encode_value(value)) == plain
+
+    def test_time_without_fixed_offset_refused(self):
+        """Test that a time whose zone needs a date to give an offset is refused rather than losing its zone."""
+
+        with pytest.raises(ValueError, match="no fixed offset"):
+            encode_value(time(9, tzinfo=ZoneInfo("Europe/Paris")))
 
     @pytest.mark.parametrize(
         "encoded",
-        ["v99:str:secret data", "v2:str:hello world", "str:hello world", "no_colon_here"],
-        ids=["future-version", "next-version", "unversioned-type-prefix", "no-separator"],
+        ["v99:str:secret data", "v2:str:hello world", "str:hello world", "no_colon_here", "", ":secret data"],
+        ids=[
+            "future-version",
+            "next-version",
+            "unversioned-type-prefix",
+            "no-separator",
+            "empty",
+            "empty-version",
+        ],
     )
     def test_unknown_version_refused(self, encoded: str):
         """Test that a version this build does not write raises rather than guessing."""
@@ -112,7 +161,8 @@ class TestSerialization:
         with pytest.raises(RuntimeError, match="Unknown version"):
             decode_value(encoded)
 
-    def test_unknown_type_decodes_as_written(self):
-        """Test that a type prefix this build does not write comes back as the data it carried."""
+    def test_unknown_type_refused(self):
+        """Test that a type prefix this build does not write raises, naming it."""
 
-        assert decode_value("v1:mystery:secret data") == "secret data"
+        with pytest.raises(RuntimeError, match="Unknown type: 'mystery'"):
+            decode_value("v1:mystery:secret data")

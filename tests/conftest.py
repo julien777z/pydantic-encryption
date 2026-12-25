@@ -24,7 +24,7 @@ from tests.models.records import SampleRecord
 
 
 @pytest.fixture(autouse=True)
-def set_default_encryption_method(monkeypatch):
+def set_default_encryption_method(monkeypatch: pytest.MonkeyPatch) -> None:
     """Set encryption and blind-index config for every test so individual tests can opt out."""
 
     monkeypatch.setattr(settings, "ENCRYPTION_METHOD", EncryptionMethod.FERNET)
@@ -38,10 +38,9 @@ def set_default_encryption_method(monkeypatch):
 
 @pytest.fixture
 def empty_registry(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give the test a registry holding no encryption backends or factories."""
+    """Give the test a registry holding no encryption backends."""
 
     monkeypatch.setattr("pydantic_encryption.adapters.registry.encryption_backends", {})
-    monkeypatch.setattr("pydantic_encryption.adapters.registry.encryption_factories", {})
 
 
 @pytest.fixture

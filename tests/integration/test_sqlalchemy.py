@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from pydantic_encryption.integrations.sqlalchemy.state import read_raw_cell
 from pydantic_encryption.types import BlindIndexValue, HashedValue
-from tests.integration.database import KeyedRecord, Record, TextKeyedRecord
+from tests.integration.database.tables import KeyedRecord, Record, TextKeyedRecord
 from tests.models.records import SampleRecord
 
 
@@ -119,9 +119,9 @@ class TestIntegrationSQLAlchemy:
     ):
         """Test that querying a blind-index column by plaintext finds the row it indexes."""
 
-        store_record(Record(name=sample.name, password=sample.caption, blind_index_note=sample.label))
+        store_record(Record(name=sample.name, password=sample.caption, blind_index_note=sample.name))
 
-        found = db_session.scalars(select(Record).where(Record.blind_index_note == sample.label)).first()
+        found = db_session.scalars(select(Record).where(Record.blind_index_note == sample.name)).first()
 
         assert found is not None
         assert found.name == sample.name
@@ -131,12 +131,12 @@ class TestIntegrationSQLAlchemy:
     ):
         """Test that equal values share one index across rows and different values do not."""
 
-        first = store_record(Record(name=sample.name, password=sample.caption, blind_index_note=sample.label))
+        first = store_record(Record(name=sample.name, password=sample.caption, blind_index_note=sample.name))
         same = store_record(
-            Record(name=other_sample.name, password=sample.caption, blind_index_note=sample.label)
+            Record(name=other_sample.name, password=sample.caption, blind_index_note=sample.name)
         )
         different = store_record(
-            Record(name=other_sample.name, password=sample.caption, blind_index_note=other_sample.label)
+            Record(name=other_sample.name, password=sample.caption, blind_index_note=other_sample.name)
         )
 
         assert first.blind_index_note == same.blind_index_note
