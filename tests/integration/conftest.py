@@ -1,4 +1,9 @@
+import signal
 from collections.abc import AsyncIterator, Callable, Iterator
+from fcntl import LOCK_EX, flock
+from pathlib import Path
+from tempfile import gettempdir
+from typing import Final
 
 import pytest
 from pytest_docker.plugin import DockerComposeExecutor, Services
@@ -9,6 +14,9 @@ from sqlalchemy.pool import NullPool
 
 from tests.integration.database.tables import Base, Record
 
+STACK_NAME: Final[str] = "pydantic-encryption-tests"
+STACK_LOCK_PATH: Final[Path] = Path(gettempdir()) / f"{STACK_NAME}.lock"
+
 
 @pytest.fixture(scope="session")
 def docker_cleanup() -> list[str]:
@@ -18,16 +26,19 @@ def docker_cleanup() -> list[str]:
 
 
 @pytest.fixture(scope="session")
-def docker_compose_project_name(
-    docker_compose_command: str, docker_compose_file: str, docker_compose_project_name: str
-) -> Iterator[str]:
-    """Name the stack, removing it even when the run stops while it is starting."""
+def docker_compose_project_name(docker_compose_command: str, docker_compose_file: str) -> Iterator[str]:
+    """Hold the one test stack for this run, removing what a killed run left and what this one starts."""
 
-    yield docker_compose_project_name
+    stack = DockerComposeExecutor(docker_compose_command, docker_compose_file, STACK_NAME)
 
-    DockerComposeExecutor(docker_compose_command, docker_compose_file, docker_compose_project_name).execute(
-        "down -v"
-    )
+    with STACK_LOCK_PATH.open("w") as lock:
+        flock(lock, LOCK_EX)
+        stack.execute("down -v")
+
+        yield STACK_NAME
+
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        stack.execute("down -v")
 
 
 @pytest.fixture(scope="session")
