@@ -1,12 +1,12 @@
 import os
 from pathlib import Path
-from subprocess import run
+from subprocess import PIPE, run
 
 
 def run_command(*command: str) -> str:
-    """Run a command from the repository root and return what it printed."""
+    """Run a command, leaving its errors in the job log, and return its output."""
 
-    return run(command, check=True, capture_output=True, text=True).stdout.strip()
+    return run(command, check=True, stdout=PIPE, text=True).stdout.strip()
 
 
 if __name__ == "__main__":
