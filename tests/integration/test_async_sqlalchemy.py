@@ -1,4 +1,3 @@
-import pytest
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,7 +12,6 @@ from tests.integration.database.tables import KeyedRecord, Record
 class TestIntegrationAsyncFinalizeSession:
     """Test finalize_sqlalchemy_session against a real Postgres AsyncSession."""
 
-    @pytest.mark.asyncio
     async def test_finalize_decrypts_pending_and_commits(
         self,
         async_session: AsyncSession,
@@ -36,7 +34,6 @@ class TestIntegrationAsyncFinalizeSession:
         assert PENDING_DECRYPT_KEY not in async_session.info
         assert not async_session.in_transaction()
 
-    @pytest.mark.asyncio
     async def test_finalize_is_safe_on_fresh_session(self, async_session: AsyncSession):
         """Test that finalizing an untouched session commits nothing and raises nothing."""
 
@@ -47,7 +44,6 @@ class TestIntegrationAsyncFinalizeSession:
         assert not async_session.in_transaction()
         assert PENDING_DECRYPT_KEY not in async_session.info
 
-    @pytest.mark.asyncio
     async def test_finalize_descriptor_returns_cached_plaintext_after_drain(
         self,
         async_session: AsyncSession,
@@ -68,7 +64,6 @@ class TestIntegrationAsyncFinalizeSession:
         assert sample.name == "async_finalize_cache"
         assert not async_session.in_transaction()
 
-    @pytest.mark.asyncio
     async def test_row_bound_cell_opened(self, async_session: AsyncSession, db_session: Session):
         """Test that a row-bound cell keyed by a native UUID loads and opens through an async session."""
 

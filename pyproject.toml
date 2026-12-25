@@ -39,7 +39,6 @@ dev = [
     "pytest-asyncio>=1.4.0",
     "pytest-cov>=7.1.0",
     "pytest-sqlalchemy>=0.3.0",
-    "sqlalchemy-utils>=0.42.1",
     "psycopg2-binary>=2.9.13",
     "asyncpg>=0.32.0",
     "polyfactory>=3.3.0",
@@ -55,6 +54,7 @@ include = ["pydantic_encryption"]
 useLibraryCodeForTypes = false
 
 [tool.pytest.ini_options]
+asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 filterwarnings = ["error"]
 

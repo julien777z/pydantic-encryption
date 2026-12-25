@@ -43,6 +43,7 @@ class TestLazyInit:
         assert isinstance(config, Config)
         assert config.connect_timeout == connect_timeout
         assert config.read_timeout == read_timeout
+        assert config.max_pool_connections == settings.AWS_KMS_MAX_IN_FLIGHT_UNWRAPS
         assert config.retries == {"mode": "standard", "total_max_attempts": attempts}
 
     def test_concurrent_first_use_builds_one_client(

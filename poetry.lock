@@ -1724,10 +1724,10 @@ zstd = ["backports-zstd (>=1.0.0) ; python_version < \"3.14\""]
 [extras]
 all = ["boto3", "greenlet", "sqlalchemy"]
 aws = ["boto3"]
-dev = ["asyncpg", "black", "isort", "polyfactory", "psycopg2-binary", "pyright", "pytest", "pytest-asyncio", "pytest-cov", "pytest-docker", "pytest-sqlalchemy", "sqlalchemy-utils"]
+dev = ["asyncpg", "black", "isort", "polyfactory", "psycopg2-binary", "pyright", "pytest", "pytest-asyncio", "pytest-cov", "pytest-docker", "pytest-sqlalchemy"]
 sqlalchemy = ["greenlet", "sqlalchemy"]
 
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.16"
-content-hash = "e7eb46e4fb1691180e916a7c050359a63a8f63cab2141b89de2b37e82d0784d3"
+content-hash = "a99c09ec7770e38f344c639ef52abf95d3951926337826224b2b172d55ea1038"

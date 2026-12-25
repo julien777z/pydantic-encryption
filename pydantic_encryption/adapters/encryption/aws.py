@@ -48,6 +48,7 @@ def kms_client_options() -> KMSClientOptions:
         config=Config(
             connect_timeout=settings.AWS_KMS_CONNECT_TIMEOUT_SECONDS,
             read_timeout=settings.AWS_KMS_READ_TIMEOUT_SECONDS,
+            max_pool_connections=settings.AWS_KMS_MAX_IN_FLIGHT_UNWRAPS,
             retries={"mode": "standard", "total_max_attempts": settings.AWS_KMS_MAX_ATTEMPTS},
         ),
     )

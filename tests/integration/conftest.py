@@ -1,27 +1,13 @@
 from collections.abc import AsyncIterator, Callable, Iterator
-from datetime import timedelta
-from typing import Final
 
 import pytest
-import pytest_asyncio
 from pytest_docker.plugin import Services
 from sqlalchemy import Engine, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
-from sqlalchemy_utils import database_exists
 
 from tests.integration.database.tables import Base, Record
-
-DATABASE_READY_TIMEOUT: Final[timedelta] = timedelta(seconds=120)
-DATABASE_READY_PAUSE: Final[timedelta] = timedelta(seconds=1)
-
-
-@pytest.fixture(scope="session")
-def docker_setup() -> list[str]:
-    """Stop the stack before starting a new one."""
-
-    return ["down -v", "up -d"]
 
 
 @pytest.fixture(scope="session")
@@ -39,18 +25,7 @@ def async_sqlalchemy_connect_url(sqlalchemy_connect_url: str) -> str:
 
 
 @pytest.fixture(scope="session")
-def wait_for_database(docker_services: Services, sqlalchemy_connect_url: str) -> None:
-    """Start the Docker services and wait until the database accepts connections."""
-
-    docker_services.wait_until_responsive(
-        check=lambda: database_exists(sqlalchemy_connect_url),
-        timeout=DATABASE_READY_TIMEOUT.total_seconds(),
-        pause=DATABASE_READY_PAUSE.total_seconds(),
-    )
-
-
-@pytest.fixture(scope="session")
-def db_session(engine: Engine, wait_for_database: None) -> Iterator[Session]:
+def db_session(engine: Engine, docker_services: Services) -> Iterator[Session]:
     """Open a session against the docker-managed Postgres holding the integration tables."""
 
     Base.metadata.create_all(engine)
@@ -63,7 +38,7 @@ def db_session(engine: Engine, wait_for_database: None) -> Iterator[Session]:
     engine.dispose()
 
 
-@pytest_asyncio.fixture
+@pytest.fixture
 async def async_engine(db_session: Session, async_sqlalchemy_connect_url: str) -> AsyncIterator[AsyncEngine]:
     """Create a per-test AsyncEngine against the docker-managed Postgres."""
 
@@ -74,7 +49,7 @@ async def async_engine(db_session: Session, async_sqlalchemy_connect_url: str) -
     await engine.dispose()
 
 
-@pytest_asyncio.fixture
+@pytest.fixture
 async def async_session(async_engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
     """Yield a fresh AsyncSession bound to the per-test AsyncEngine."""
 
