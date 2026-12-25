@@ -32,12 +32,10 @@ all = [
     "greenlet>=3.5.6",
 ]
 dev = [
-    "black>=26.5.1,<27",
+    "black>=26.10.1,<27",
     "sqlalchemy>=2.0.51",
     "greenlet>=3.5.6",
     "pytest>=9.1.1",
-    "coverage>=7.15.0",
-    "pytest-env>=1.1.5",
     "pytest-docker>=3.2.5",
     "pytest-asyncio>=1.4.0",
     "pytest-cov>=7.1.0",
@@ -56,6 +54,9 @@ line-length = 110
 include = ["pydantic_encryption"]
 # botocore and boto3 ship no type information; read untyped packages as unknown instead of guessing from their source.
 useLibraryCodeForTypes = false
+
+[tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.isort]
 profile = "black"
