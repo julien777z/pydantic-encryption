@@ -26,5 +26,3 @@ jobs:
         with:
           fetch-depth: 0
       - uses: julien777z/agent-sync-action@v0
-        with:
-          refresh-external-resources: ${{ github.event_name == 'schedule' }}
