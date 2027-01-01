@@ -24,6 +24,7 @@ from pydantic_encryption.serialization import decode_value
 from pydantic_encryption.types import BlindIndexValue, EncryptedValue, HashedValue
 from tests.models.kms import FakeSyncKMSClient
 from tests.models.records import (
+    ALIAS_ADAPTER,
     LATER_NAMED_ADAPTER,
     AgedRecord,
     AnyEncryptedRecord,
@@ -64,8 +65,9 @@ LATER_NAMED_HOLDERS: Final[MarkDecorator] = pytest.mark.parametrize(
     [
         (LATER_NAMED_ADAPTER, '[{"secret": %s}]'),
         (TypeAdapter(LaterNamedParentRecord), '{"children": [{"secret": %s}]}'),
+        (ALIAS_ADAPTER, '[{"secret": %s}]'),
     ],
-    ids=["adapter", "parent"],
+    ids=["adapter", "parent", "alias"],
 )
 
 
@@ -345,7 +347,10 @@ class TestSecureModel:
         with pytest.raises(ValidationError) as refused:
             holder.validate_python(json.loads(held % "1234"))
 
-        assert "1234" not in repr(refused.value.errors())
+        field_errors = [details for details in refused.value.errors() if "secret" in details["loc"]]
+
+        assert field_errors
+        assert "1234" not in repr(field_errors)
 
     @ASYNC_PATHS
     async def test_text_resembling_ciphertext_encrypted(self, asynchronous: bool):

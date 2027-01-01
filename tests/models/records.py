@@ -4,6 +4,7 @@ from typing import Annotated, Final, Generic, Self, TypeVar
 from pydantic import BaseModel as PydanticBaseModel
 from pydantic import ConfigDict, Field, RootModel, TypeAdapter, field_validator, model_validator
 from pydantic_core import PydanticCustomError
+from typing_extensions import TypeAliasType
 
 from pydantic_encryption import BaseModel, BlindIndex, BlindIndexMethod, Encrypted, Hashed
 
@@ -224,6 +225,17 @@ class LaterNamedParentRecord(BaseModel):
 
 
 LATER_NAMED_ADAPTER: Final[TypeAdapter[list[LaterNamedRecord]]] = TypeAdapter(list[LaterNamedRecord])
+
+
+class AliasedRecord(BaseModel):
+    """Model whose field takes its marker from an alias that holds the model in turn."""
+
+    secret: "SecretOrRecords"
+
+
+SecretOrRecords = TypeAliasType("SecretOrRecords", Annotated[str, Encrypted] | list[AliasedRecord])
+
+ALIAS_ADAPTER: Final[TypeAdapter[str | list[AliasedRecord]]] = TypeAdapter(SecretOrRecords)
 
 
 class DeclaredIndexRecord(BaseModel, blind_index_key="sample-model-index-key"):
