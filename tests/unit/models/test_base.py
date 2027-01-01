@@ -1,4 +1,5 @@
 import asyncio
+import json
 import subprocess
 import sys
 import warnings
@@ -35,12 +36,15 @@ from tests.models.records import (
     LeftSecretRecord,
     MixedRecord,
     NestedRecord,
+    NormalizedSecretRecord,
     OptionalIndexedRecord,
     OptionalRecord,
     PlainRecord,
     RightSecretRecord,
+    RootSecretRecord,
     SampleRecord,
     SharedSecretRecord,
+    StrictJoinedRecord,
     TextIndexedRecord,
     WrappingRecord,
 )
@@ -220,6 +224,89 @@ class TestSecureModel:
 
         assert record.data == sealed
         assert (await decrypt(record, asynchronous)).data == "secret data"
+
+    @ASYNC_PATHS
+    @pytest.mark.parametrize(
+        ("record", "data"),
+        [
+            (EncryptedRecord, {"secret": "secret data"}),
+            (OptionalRecord, {"secret": "secret data", "password": "secret data"}),
+            (JoinedRecord, {"joined_on": date(1990, 5, 4)}),
+            (StrictJoinedRecord, {"joined_on": date(1990, 5, 4)}),
+            (NormalizedSecretRecord, {"secret": "secret data"}),
+            (TextIndexedRecord, {"lookup_index": "sample"}),
+            (NestedRecord, {"secret": "secret data", "child": {"secret": "child secret"}}),
+        ],
+        ids=["text", "optional", "date", "strict", "normalized", "blind-index", "nested"],
+    )
+    async def test_dumped_model_reloads(
+        self, asynchronous: bool, record: type[BaseModel], data: dict[str, object]
+    ):
+        """Test that a model built from another's dump holds the same processed values and opens the same."""
+
+        original = await build(record, asynchronous, **data)
+
+        reloaded = await build(record, asynchronous, **original.model_dump())
+
+        assert reloaded == original
+        assert await decrypt(reloaded, asynchronous) == await decrypt(original, asynchronous)
+
+    async def test_dumped_root_model_reloads(self):
+        """Test that a root model built from another's dump opens to the original value."""
+
+        reloaded = RootSecretRecord.model_validate(RootSecretRecord("secret data").model_dump())
+
+        assert reloaded.decrypt_data().root == "secret data"
+
+    async def test_strict_json_input_processed(self):
+        """Test that a strict encrypted date still reads the text JSON holds a date as."""
+
+        record = StrictJoinedRecord.model_validate_json('{"joined_on": "1990-05-04"}')
+
+        assert isinstance(record.joined_on, EncryptedValue)
+        assert record.decrypt_data().joined_on == date(1990, 5, 4)
+
+    async def test_stored_text_reloads_once_named(self):
+        """Test that ciphertext read back from JSON opens once it is named as an encrypted value."""
+
+        stored = json.loads(EncryptedRecord(secret="secret data").model_dump_json())
+
+        reloaded = EncryptedRecord(secret=EncryptedValue(stored["secret"]))
+
+        assert reloaded.decrypt_data().secret == "secret data"
+
+    @ASYNC_PATHS
+    async def test_text_resembling_ciphertext_encrypted(self, asynchronous: bool):
+        """Test that plain text or bytes spelling a genuine ciphertext are encrypted like any other value."""
+
+        sealed = bytes(AnyEncryptedRecord(data="secret data").data)
+
+        for lookalike in (sealed, sealed.decode("ascii")):
+            record = await build(AnyEncryptedRecord, asynchronous, data=lookalike)
+
+            assert record.data != sealed
+            assert (await decrypt(record, asynchronous)).data == lookalike
+
+    @ASYNC_PATHS
+    async def test_text_resembling_hash_hashed(self, asynchronous: bool):
+        """Test that plain text spelling a genuine hash is hashed like any other value."""
+
+        hashed = bytes(HashedRecord(password="secret data").password)
+
+        record = await build(HashedRecord, asynchronous, password=hashed.decode("ascii"))
+
+        assert isinstance(record.password, HashedValue)
+        assert record.password != hashed
+
+    async def test_value_processed_for_other_marker_encrypted(self):
+        """Test that a hash given to an encrypted field is encrypted rather than kept."""
+
+        hashed = HashedRecord(password="secret data").password
+
+        record = EncryptedRecord(secret=hashed)
+
+        assert isinstance(record.secret, EncryptedValue)
+        assert record.decrypt_data().secret == hashed.decode("ascii")
 
     async def test_inherited_fields_processed(self):
         """Test that a subclass encrypts and hashes the annotated fields it declares beside inherited ones."""

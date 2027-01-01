@@ -2,9 +2,19 @@ import asyncio
 import contextvars
 import sys
 from collections.abc import Coroutine, Mapping
-from typing import ClassVar, Never, Self
+from functools import partial
+from typing import ClassVar, Final, Never, Self
 
-from pydantic_super_model import AnnotatedFieldInfo, SuperModelMixin, SuperModelPydanticMixin
+from pydantic import BaseModel as PydanticBaseModel
+from pydantic import GetCoreSchemaHandler, ValidatorFunctionWrapHandler
+from pydantic.fields import FieldInfo
+from pydantic_core.core_schema import CoreSchema, json_or_python_schema, no_info_wrap_validator_function
+from pydantic_super_model import (
+    AnnotatedFieldInfo,
+    SuperModelMixin,
+    SuperModelPydanticMixin,
+    find_annotation_match,
+)
 
 from pydantic_encryption.adapters.base import BlindIndexAdapter, EncryptionAdapter
 from pydantic_encryption.adapters.blind_index.factory import resolve_blind_index_key
@@ -19,13 +29,17 @@ from pydantic_encryption.types import (
     Encrypted,
     EncryptedValue,
     EncryptionMethod,
+    FieldMarker,
     Hashed,
+    TaggedBytes,
 )
 
 if sys.version_info >= (3, 14):
     import annotationlib
 
 __all__ = ["BaseModel", "SecureModel"]
+
+FIELD_MARKERS: Final[tuple[type[FieldMarker], ...]] = (Encrypted, Hashed, BlindIndex)
 
 deferred_models: contextvars.ContextVar[list["SecureModel"] | None] = contextvars.ContextVar(
     "deferred_models", default=None
@@ -48,6 +62,63 @@ def unparametrized(owner: type) -> type:
     origin = metadata.get("origin")
 
     return origin if isinstance(origin, type) else owner
+
+
+def keep_processed_value(
+    processed_types: tuple[type[TaggedBytes], ...], value: object, handler: ValidatorFunctionWrapHandler
+) -> object:
+    """Keep a value already processed for its field, and validate any other as the field declares."""
+
+    if isinstance(value, processed_types):
+        return value
+
+    return handler(value)
+
+
+def processed_field_types(field: FieldInfo) -> tuple[type[TaggedBytes], ...]:
+    """Return the types a field's markers give its processed values."""
+
+    annotation = field.rebuild_annotation()
+
+    return tuple(
+        marker.processed_type for marker in FIELD_MARKERS if find_annotation_match(annotation, (marker,))
+    )
+
+
+def keep_processed_first(schema: CoreSchema, field: FieldInfo) -> CoreSchema:
+    """Return a field's schema, keeping a processed value ahead of everything the field declares."""
+
+    processed_types = processed_field_types(field)
+
+    if not processed_types:
+        return schema
+
+    if schema["type"] == "default":
+        schema["schema"] = keep_processed_first(schema["schema"], field)
+
+        return schema
+
+    return json_or_python_schema(
+        json_schema=schema,
+        python_schema=no_info_wrap_validator_function(partial(keep_processed_value, processed_types), schema),
+    )
+
+
+def keep_processed_fields(schema: CoreSchema, fields: Mapping[str, FieldInfo]) -> None:
+    """Keep processed values in every marked field of a model's schema."""
+
+    if schema["type"] == "model-fields":
+        for field_name, field_schema in schema["fields"].items():
+            field_schema["schema"] = keep_processed_first(field_schema["schema"], fields[field_name])
+    elif schema["type"] == "model" and schema.get("root_model"):
+        schema["schema"] = keep_processed_first(schema["schema"], fields["root"])
+    elif (
+        schema["type"] == "model"
+        or schema["type"] == "function-before"
+        or schema["type"] == "function-wrap"
+        or schema["type"] == "function-after"
+    ):
+        keep_processed_fields(schema["schema"], fields)
 
 
 class SecureModel(SuperModelMixin):
@@ -319,6 +390,19 @@ class SecureModel(SuperModelMixin):
 
 class BaseModel(SuperModelPydanticMixin, SecureModel):
     """Pydantic base model with automatic encryption, hashing, and blind indexing."""
+
+    @classmethod
+    def __get_pydantic_core_schema__(
+        cls, source: type[PydanticBaseModel], handler: GetCoreSchemaHandler
+    ) -> CoreSchema:
+        """Return the model's schema, keeping processed values ahead of everything a marked field declares."""
+
+        schema = handler(source)
+
+        if not cls.__pydantic_complete__:
+            keep_processed_fields(schema, cls.model_fields)
+
+        return schema
 
     def model_post_init(self, context: object, /) -> None:
         """Encrypt, hash, and blind-index fields once validation completes."""

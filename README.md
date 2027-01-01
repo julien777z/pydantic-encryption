@@ -155,6 +155,37 @@ await user.async_decrypt_data()
 
 All phases (encrypt, hash, blind-index) run concurrently in an `asyncio.TaskGroup`, on the model and on every encrypted model constructed inside it, however deeply nested. A model you built beforehand and pass in stays as you gave it.
 
+## Saving and Reloading
+
+A model built from another's `model_dump()` keeps its ciphertexts, hashes and blind indexes as they are:
+
+```python
+saved = user.model_dump()
+restored = User.model_validate(saved)
+restored.decrypt_data()
+```
+
+What marks a value as processed is its type: `EncryptedValue`, `HashedValue` or `BlindIndexValue`. A field keeps a value of its own marker's type without running its validators or constraints again, and processes every other value, including text that reads like a ciphertext or a hash.
+
+JSON and other text formats carry no types, so name each processed value as you read it back from a store you trust:
+
+```python
+import json
+from pydantic_encryption import EncryptedValue, HashedValue
+
+stored = json.loads(user.model_dump_json())
+restored = User.model_validate(
+    {
+        **stored,
+        "address": EncryptedValue(stored["address"]),
+        "joined_on": EncryptedValue(stored["joined_on"]),
+        "password": HashedValue(stored["password"]),
+    }
+)
+```
+
+AWS KMS ciphertexts and blind indexes are not UTF-8 text. To write them as JSON, set `ser_json_bytes="base64"` in the model's `model_config`, and pass each value through `base64.urlsafe_b64decode` before naming it.
+
 ## SQLAlchemy Integration
 
 Install with `pip install "pydantic-encryption[sqlalchemy]"`.

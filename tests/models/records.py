@@ -2,7 +2,7 @@ from datetime import date
 from typing import Annotated, Generic, Self, TypeVar
 
 from pydantic import BaseModel as PydanticBaseModel
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, RootModel, field_validator, model_validator
 
 from pydantic_encryption import BaseModel, BlindIndex, BlindIndexMethod, Encrypted, Hashed
 
@@ -140,6 +140,29 @@ class JoinedRecord(BaseModel):
     """Model holding one encrypted date field."""
 
     joined_on: Annotated[date, Encrypted]
+
+
+class NormalizedSecretRecord(BaseModel):
+    """Model limiting and normalizing the text it encrypts."""
+
+    secret: Annotated[str, Encrypted] = Field(max_length=20)
+
+    @field_validator("secret")
+    @classmethod
+    def normalize_secret(cls, value: str) -> str:
+        """Return the text trimmed and in lower case."""
+
+        return value.strip().lower()
+
+
+class StrictJoinedRecord(JoinedRecord):
+    """Model validating its encrypted date strictly, on construction and on assignment."""
+
+    model_config = ConfigDict(strict=True, validate_assignment=True)
+
+
+class RootSecretRecord(BaseModel, RootModel[Annotated[str, Encrypted]]):
+    """Model whose root value is encrypted."""
 
 
 class DeclaredIndexRecord(BaseModel, blind_index_key="sample-model-index-key"):
