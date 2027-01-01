@@ -1,8 +1,8 @@
 from datetime import date
-from typing import Annotated, Generic, Self, TypeVar
+from typing import Annotated, Final, Generic, Self, TypeVar
 
 from pydantic import BaseModel as PydanticBaseModel
-from pydantic import ConfigDict, Field, RootModel, field_validator, model_validator
+from pydantic import ConfigDict, Field, RootModel, TypeAdapter, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
 from pydantic_encryption import BaseModel, BlindIndex, BlindIndexMethod, Encrypted, Hashed
@@ -167,6 +167,45 @@ class StrictJoinedRecord(JoinedRecord):
 
 class RootSecretRecord(BaseModel, RootModel[Annotated[str, Encrypted]]):
     """Model whose root value is encrypted."""
+
+
+class LinkedRecord(EncryptedRecord):
+    """Model holding a model that can hold it in turn."""
+
+    source: "LinkSourceRecord | None" = None
+
+
+class LinkSourceRecord(EncryptedRecord):
+    """Model holding the model it is the source of."""
+
+    target: LinkedRecord | None = None
+
+
+class Base64Record(BaseModel, encryption_method="aws"):
+    """Model sealing through AWS KMS and writing its processed bytes to JSON as base64."""
+
+    model_config = ConfigDict(ser_json_bytes="base64")
+
+    secret: Annotated[str, Encrypted]
+    lookup_index: Annotated[str, BlindIndex(BlindIndexMethod.HMAC_SHA256)]
+
+
+class LaterNamedRecord(BaseModel):
+    """Model whose encrypted field names a type the module defines after it."""
+
+    secret: "Annotated[LaterText, Encrypted]"
+
+
+LaterText = str
+
+
+class LaterNamedParentRecord(BaseModel):
+    """Model built while the model it holds still has an unresolved field."""
+
+    children: list[LaterNamedRecord]
+
+
+LATER_NAMED_ADAPTER: Final[TypeAdapter[list[LaterNamedRecord]]] = TypeAdapter(list[LaterNamedRecord])
 
 
 class DeclaredIndexRecord(BaseModel, blind_index_key="sample-model-index-key"):

@@ -1,10 +1,12 @@
 from enum import Enum
-from typing import ClassVar, Self
+from typing import ClassVar, Final, Self
 
 from pydantic import GetCoreSchemaHandler, SerializerFunctionWrapHandler
 from pydantic_core.core_schema import CoreSchema, wrap_serializer_function_ser_schema
 
 from pydantic_encryption.normalization import NormalizationFlags, validate_normalization_flags
+
+PROCESSED_TYPES_KEY: Final[str] = "pydantic_encryption_processed_types"
 
 
 class EncryptionMethod(Enum):
@@ -80,9 +82,15 @@ class FieldMarker:
 
     @classmethod
     def __get_pydantic_core_schema__(cls, source_type: object, handler: GetCoreSchemaHandler) -> CoreSchema:
-        """Return the schema of the field's declared type, serializing a processed value as its bytes."""
+        """Return the field's declared schema, naming its processed type and serializing that as bytes."""
 
         schema = handler(source_type)
+        metadata = schema.get("metadata") or {}
+
+        schema["metadata"] = {
+            **metadata,
+            PROCESSED_TYPES_KEY: (*metadata.get(PROCESSED_TYPES_KEY, ()), cls.processed_type),
+        }
         schema["serialization"] = wrap_serializer_function_ser_schema(serialize_processed_value)
 
         return schema

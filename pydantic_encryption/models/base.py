@@ -7,14 +7,12 @@ from typing import ClassVar, Final, LiteralString, Never, Self, cast
 
 from pydantic import BaseModel as PydanticBaseModel
 from pydantic import ConfigDict, GetCoreSchemaHandler, ValidationError, ValidatorFunctionWrapHandler
-from pydantic.fields import FieldInfo
 from pydantic_core import ErrorDetails, InitErrorDetails, PydanticCustomError
 from pydantic_core.core_schema import CoreSchema, json_or_python_schema, no_info_wrap_validator_function
 from pydantic_super_model import (
     AnnotatedFieldInfo,
     SuperModelMixin,
     SuperModelPydanticMixin,
-    find_annotation_match,
 )
 
 from pydantic_encryption.adapters.base import BlindIndexAdapter, EncryptionAdapter
@@ -25,12 +23,12 @@ from pydantic_encryption.context import derive_field_context
 from pydantic_encryption.normalization import normalize_value
 from pydantic_encryption.serialization import async_decode_value, decode_value, encode_value
 from pydantic_encryption.types import (
+    PROCESSED_TYPES_KEY,
     BlindIndex,
     BlindIndexValue,
     Encrypted,
     EncryptedValue,
     EncryptionMethod,
-    FieldMarker,
     Hashed,
     TaggedBytes,
 )
@@ -40,7 +38,6 @@ if sys.version_info >= (3, 14):
 
 __all__ = ["BaseModel", "SecureModel"]
 
-FIELD_MARKERS: Final[tuple[type[FieldMarker], ...]] = (Encrypted, Hashed, BlindIndex)
 HIDDEN_INPUT: Final[str] = "<hidden>"
 
 deferred_models: contextvars.ContextVar[list["SecureModel"] | None] = contextvars.ContextVar(
@@ -97,27 +94,58 @@ def keep_processed_value(
         raise ValidationError.from_exception_data(error.title, line_errors, hide_input=True) from None
 
 
-def processed_field_types(field: FieldInfo) -> tuple[type[TaggedBytes], ...]:
-    """Return the types a field's markers give its processed values."""
+def marked_processed_types(
+    schema: CoreSchema, handler: GetCoreSchemaHandler
+) -> tuple[type[TaggedBytes], ...]:
+    """Return the types the markers on a field's schema, or on what it wraps, give its processed values."""
 
-    annotation = field.rebuild_annotation()
+    inner_schemas: list[CoreSchema] = []
 
-    return tuple(
-        marker.processed_type for marker in FIELD_MARKERS if find_annotation_match(annotation, (marker,))
+    if schema["type"] == "definition-ref":
+        try:
+            inner_schemas.append(handler.resolve_ref_schema(schema))
+        except LookupError:
+            return ()
+    elif (
+        schema["type"] == "default"
+        or schema["type"] == "nullable"
+        or schema["type"] == "function-before"
+        or schema["type"] == "function-wrap"
+        or schema["type"] == "function-after"
+    ):
+        inner_schemas.append(schema["schema"])
+    elif schema["type"] == "union":
+        inner_schemas.extend(
+            choice[0] if isinstance(choice, tuple) else choice for choice in schema["choices"]
+        )
+    elif schema["type"] == "chain":
+        inner_schemas.extend(schema["steps"])
+    elif schema["type"] == "json-or-python":
+        inner_schemas.append(schema["python_schema"])
+    elif schema["type"] == "lax-or-strict":
+        inner_schemas.append(schema["lax_schema"])
+
+    return (
+        *(schema.get("metadata") or {}).get(PROCESSED_TYPES_KEY, ()),
+        *(
+            processed_type
+            for inner_schema in inner_schemas
+            for processed_type in marked_processed_types(inner_schema, handler)
+        ),
     )
 
 
-def keep_processed_first(schema: CoreSchema, field: FieldInfo) -> CoreSchema:
+def keep_processed_first(schema: CoreSchema, handler: GetCoreSchemaHandler) -> CoreSchema:
     """Return a field's schema, keeping a processed value ahead of everything the field declares."""
 
-    processed_types = processed_field_types(field)
+    if schema["type"] == "default":
+        schema["schema"] = keep_processed_first(schema["schema"], handler)
 
-    if not processed_types:
         return schema
 
-    if schema["type"] == "default":
-        schema["schema"] = keep_processed_first(schema["schema"], field)
+    processed_types = marked_processed_types(schema, handler)
 
+    if not processed_types:
         return schema
 
     return json_or_python_schema(
@@ -126,21 +154,21 @@ def keep_processed_first(schema: CoreSchema, field: FieldInfo) -> CoreSchema:
     )
 
 
-def keep_processed_fields(schema: CoreSchema, fields: Mapping[str, FieldInfo]) -> None:
+def keep_processed_fields(schema: CoreSchema, handler: GetCoreSchemaHandler) -> None:
     """Keep processed values in every marked field of a model's schema."""
 
     if schema["type"] == "model-fields":
-        for field_name, field_schema in schema["fields"].items():
-            field_schema["schema"] = keep_processed_first(field_schema["schema"], fields[field_name])
+        for field_schema in schema["fields"].values():
+            field_schema["schema"] = keep_processed_first(field_schema["schema"], handler)
     elif schema["type"] == "model" and schema.get("root_model"):
-        schema["schema"] = keep_processed_first(schema["schema"], fields["root"])
+        schema["schema"] = keep_processed_first(schema["schema"], handler)
     elif (
         schema["type"] == "model"
         or schema["type"] == "function-before"
         or schema["type"] == "function-wrap"
         or schema["type"] == "function-after"
     ):
-        keep_processed_fields(schema["schema"], fields)
+        keep_processed_fields(schema["schema"], handler)
 
 
 class SecureModel(SuperModelMixin):
@@ -424,7 +452,7 @@ class BaseModel(SuperModelPydanticMixin, SecureModel):
         schema = handler(source)
 
         if not cls.__pydantic_complete__:
-            keep_processed_fields(schema, cls.model_fields)
+            keep_processed_fields(schema, handler)
 
         return schema
 

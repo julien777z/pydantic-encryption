@@ -1,17 +1,19 @@
 import asyncio
+import base64
 import json
 import subprocess
 import sys
 import warnings
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Final
 from uuid import uuid4
 
 import pytest
 from cryptography.fernet import InvalidToken
 from pydantic import TypeAdapter, ValidationError
 from pydantic_super_model import AnnotatedFieldInfo
+from pytest import MarkDecorator
 
 from pydantic_encryption import BaseModel, BlindIndex, BlindIndexMethod, Encrypted, Hashed
 from pydantic_encryption.adapters.blind_index.hmac_sha256 import HMACSHA256Adapter
@@ -20,11 +22,14 @@ from pydantic_encryption.config import settings
 from pydantic_encryption.context import derive_field_context
 from pydantic_encryption.serialization import decode_value
 from pydantic_encryption.types import BlindIndexValue, EncryptedValue, HashedValue
+from tests.models.kms import FakeSyncKMSClient
 from tests.models.records import (
+    LATER_NAMED_ADAPTER,
     AgedRecord,
     AnyEncryptedRecord,
     Argon2Record,
     BareIndexRecord,
+    Base64Record,
     CopiedChildRecord,
     DeclaredIndexRecord,
     EncryptedRecord,
@@ -33,7 +38,9 @@ from tests.models.records import (
     HashedRecord,
     IndexedRecord,
     JoinedRecord,
+    LaterNamedParentRecord,
     LeftSecretRecord,
+    LinkedRecord,
     MixedRecord,
     NestedRecord,
     NormalizedSecretRecord,
@@ -49,6 +56,15 @@ from tests.models.records import (
     WrappingRecord,
 )
 from tests.unit.utils import ASYNC_PATHS, NO_SQLALCHEMY_SCRIPT, build, decrypt, deferred_crypto
+
+LATER_NAMED_HOLDERS: Final[MarkDecorator] = pytest.mark.parametrize(
+    ("holder", "held"),
+    [
+        (LATER_NAMED_ADAPTER, '[{"secret": %s}]'),
+        (TypeAdapter(LaterNamedParentRecord), '{"children": [{"secret": %s}]}'),
+    ],
+    ids=["adapter", "parent"],
+)
 
 
 class TestSecureModel:
@@ -236,8 +252,9 @@ class TestSecureModel:
             (NormalizedSecretRecord, {"secret": "secret data"}),
             (TextIndexedRecord, {"lookup_index": "sample"}),
             (NestedRecord, {"secret": "secret data", "child": {"secret": "child secret"}}),
+            (LinkedRecord, {"secret": "secret data", "source": {"secret": "source secret"}}),
         ],
-        ids=["text", "optional", "date", "strict", "normalized", "blind-index", "nested"],
+        ids=["text", "optional", "date", "strict", "normalized", "blind-index", "nested", "mutual"],
     )
     async def test_dumped_model_reloads(
         self, asynchronous: bool, record: type[BaseModel], data: dict[str, object]
@@ -274,6 +291,37 @@ class TestSecureModel:
         reloaded = EncryptedRecord(secret=EncryptedValue(stored["secret"]))
 
         assert reloaded.decrypt_data().secret == "secret data"
+
+    async def test_base64_json_reloads_once_named(self, fake_sync_kms: FakeSyncKMSClient):
+        """Test that AWS ciphertext and a blind index read back from base64 JSON reload once named."""
+
+        original = Base64Record(secret="secret data", lookup_index="sample")
+        stored = json.loads(original.model_dump_json())
+
+        reloaded = Base64Record(
+            secret=EncryptedValue(base64.urlsafe_b64decode(stored["secret"])),
+            lookup_index=BlindIndexValue(base64.urlsafe_b64decode(stored["lookup_index"])),
+        )
+
+        assert reloaded == original
+        assert reloaded.decrypt_data().secret == "secret data"
+
+    @LATER_NAMED_HOLDERS
+    async def test_later_named_type_reloads(self, holder: TypeAdapter[object], held: str):
+        """Test that a holder built before its model's field resolved keeps the field's ciphertext."""
+
+        original = holder.validate_json(held % '"secret data"')
+
+        assert holder.validate_python(holder.dump_python(original)) == original
+
+    @LATER_NAMED_HOLDERS
+    async def test_later_named_type_hides_input(self, holder: TypeAdapter[object], held: str):
+        """Test that a holder built before its model's field resolved hides the value the field refuses."""
+
+        with pytest.raises(ValidationError) as refused:
+            holder.validate_python(json.loads(held % "1234"))
+
+        assert "1234" not in repr(refused.value.errors())
 
     @ASYNC_PATHS
     async def test_text_resembling_ciphertext_encrypted(self, asynchronous: bool):

@@ -188,14 +188,16 @@ AWS KMS ciphertexts and blind indexes are not UTF-8 text. To write them as JSON,
 
 ## Secrets in Errors
 
-A model's validation error prints no input values. An `Encrypted`, `Hashed` or `BlindIndex` field also hides its value from `ValidationError.errors()` when it refuses Python data, including inside a plain Pydantic model.
+Validating data into a model prints no input values when it fails. An `Encrypted`, `Hashed` or `BlindIndex` field also hides its value from `ValidationError.errors()` when it refuses Python data, including inside a plain Pydantic model.
 
-These outputs still carry input, each with a switch of its own:
+These outputs still carry input. `model_validate_strings()` counts as JSON input here:
 
-| Output | Switch |
+| Output | How to hide it |
 |--------|--------|
 | `errors()` and `json()` of JSON input, or of an error about the whole record, such as a missing field | `errors(include_input=False)`, `json(include_input=False)` |
 | A plain Pydantic model or `TypeAdapter` printing an error about JSON input, or about a whole record it holds | `hide_input_in_errors=True` in its own config |
+| The error for assigning to a frozen field or model, when printed | Print `errors(include_input=False)` |
+| A discriminated union's error for an unknown tag, whose message names the submitted tag | Keep secrets out of the discriminator field |
 | SQLAlchemy's `StatementError`, which prints a statement's parameters when a value cannot be sealed | `create_engine(..., hide_parameters=True)` |
 
 ## SQLAlchemy Integration
