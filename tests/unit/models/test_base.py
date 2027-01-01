@@ -280,6 +280,7 @@ class TestSecureModel:
         original = await build(
             record, asynchronous, secret="secret data", password="secret data", lookup_index="sample"
         )
+
         reloaded = await build(record, asynchronous, **original.model_dump())
 
         assert isinstance(original.secret, EncryptedValue)

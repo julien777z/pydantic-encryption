@@ -91,6 +91,7 @@ class FieldMarker:
             **metadata,
             PROCESSED_TYPES_KEY: (*metadata.get(PROCESSED_TYPES_KEY, ()), cls.processed_type),
         }
+
         schema["serialization"] = wrap_serializer_function_ser_schema(serialize_processed_value)
 
         return schema
