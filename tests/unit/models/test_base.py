@@ -34,6 +34,8 @@ from tests.models.records import (
     DeclaredIndexRecord,
     EncryptedRecord,
     ExtendedRecord,
+    FrozenFieldsRecord,
+    FrozenRecord,
     GenericSecretRecord,
     HashedRecord,
     IndexedRecord,
@@ -267,6 +269,28 @@ class TestSecureModel:
 
         assert reloaded == original
         assert await decrypt(reloaded, asynchronous) == await decrypt(original, asynchronous)
+
+    @ASYNC_PATHS
+    @pytest.mark.parametrize("record", [FrozenRecord, FrozenFieldsRecord], ids=["model", "fields"])
+    async def test_frozen_fields_processed(self, asynchronous: bool, record: type[BaseModel]):
+        """Test that frozen fields are processed, reload and decrypt, and still refuse assignment."""
+
+        original = await build(
+            record, asynchronous, secret="secret data", password="secret data", lookup_index="sample"
+        )
+        reloaded = await build(record, asynchronous, **original.model_dump())
+
+        assert isinstance(original.secret, EncryptedValue)
+        assert isinstance(original.password, HashedValue)
+        assert isinstance(original.lookup_index, BlindIndexValue)
+        assert reloaded == original
+        assert (await decrypt(reloaded, asynchronous)).secret == "secret data"
+
+        for field_name in record.model_fields:
+            with pytest.raises(ValidationError, match="frozen"):
+                setattr(reloaded, field_name, "other data")
+
+        assert reloaded.secret == "secret data"
 
     async def test_dumped_root_model_reloads(self):
         """Test that a root model built from another's dump opens to the original value."""

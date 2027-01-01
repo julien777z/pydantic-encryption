@@ -271,14 +271,19 @@ class SecureModel(SuperModelMixin):
 
         return tasks
 
+    def store_field_value(self, field_name: str, value: object) -> None:
+        """Store the value processing a field gave it."""
+
+        setattr(self, field_name, value)
+
     async def async_apply(self, items: list[tuple[str, Coroutine[object, Never, object]]]) -> None:
-        """Await each coroutine under a TaskGroup and ``setattr`` its result onto ``self``."""
+        """Await each coroutine under a TaskGroup and store its result in the field it is named for."""
 
         async with asyncio.TaskGroup() as tg:
             tasks = [(name, tg.create_task(coro)) for name, coro in items]
 
         for name, task in tasks:
-            setattr(self, name, task.result())
+            self.store_field_value(name, task.result())
 
     @classmethod
     def declaring_class(cls, field_name: str) -> type:
@@ -311,8 +316,7 @@ class SecureModel(SuperModelMixin):
             if isinstance(value, EncryptedValue):
                 continue
 
-            setattr(
-                self,
+            self.store_field_value(
                 field_name,
                 backend.encrypt(encode_value(value), key=key, associated_data=self.field_context(field_name)),
             )
@@ -321,13 +325,13 @@ class SecureModel(SuperModelMixin):
         """Hash fields annotated with ``Hashed`` in-place."""
 
         for field_name, value in self.collect_hash_fields().items():
-            setattr(self, field_name, Argon2Adapter.hash(value))
+            self.store_field_value(field_name, Argon2Adapter.hash(value))
 
     def blind_index_data(self) -> None:
         """Compute blind indexes for fields annotated with ``BlindIndex`` in-place."""
 
         for field_name, backend, value, key_bytes in self.collect_blind_index_tasks():
-            setattr(self, field_name, backend.compute_blind_index(value, key_bytes))
+            self.store_field_value(field_name, backend.compute_blind_index(value, key_bytes))
 
     def decrypt_data(self) -> Self:
         """Decrypt all ``Encrypted`` fields in-place and return ``self`` for chaining."""
@@ -341,7 +345,7 @@ class SecureModel(SuperModelMixin):
 
         for field_name, value in self.text_field_values(fields).items():
             plaintext = backend.decrypt(value, key=key, associated_data=self.field_context(field_name))
-            setattr(self, field_name, decode_value(plaintext))
+            self.store_field_value(field_name, decode_value(plaintext))
 
         return self
 
@@ -455,6 +459,17 @@ class BaseModel(SuperModelPydanticMixin, SecureModel):
             keep_processed_fields(schema, handler)
 
         return schema
+
+    def store_field_value(self, field_name: str, value: object) -> None:
+        """Store the value processing a field gave it, in a frozen field too."""
+
+        if not (self.model_config.get("frozen") or type(self).model_fields[field_name].frozen):
+            super().store_field_value(field_name, value)
+
+            return
+
+        object.__setattr__(self, field_name, value)
+        self.model_fields_set.add(field_name)
 
     def model_post_init(self, context: object, /) -> None:
         """Encrypt, hash, and blind-index fields once validation completes."""

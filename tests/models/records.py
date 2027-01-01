@@ -165,6 +165,24 @@ class StrictJoinedRecord(JoinedRecord):
     model_config = ConfigDict(strict=True, validate_assignment=True)
 
 
+class FrozenRecord(BaseModel):
+    """Model whose instances are frozen and hold a field of every marker."""
+
+    model_config = ConfigDict(frozen=True)
+
+    secret: Annotated[str, Encrypted]
+    password: Annotated[str, Hashed]
+    lookup_index: Annotated[str, BlindIndex(BlindIndexMethod.HMAC_SHA256)]
+
+
+class FrozenFieldsRecord(BaseModel):
+    """Model whose every field is frozen, one for each marker."""
+
+    secret: Annotated[str, Encrypted] = Field(frozen=True)
+    password: Annotated[str, Hashed] = Field(frozen=True)
+    lookup_index: Annotated[str, BlindIndex(BlindIndexMethod.HMAC_SHA256)] = Field(frozen=True)
+
+
 class RootSecretRecord(BaseModel, RootModel[Annotated[str, Encrypted]]):
     """Model whose root value is encrypted."""
 
