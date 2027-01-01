@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import pytest
 from cryptography.fernet import InvalidToken
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 from pydantic_super_model import AnnotatedFieldInfo
 
 from pydantic_encryption import BaseModel, BlindIndex, BlindIndexMethod, Encrypted, Hashed
@@ -307,6 +307,51 @@ class TestSecureModel:
 
         assert isinstance(record.secret, EncryptedValue)
         assert record.decrypt_data().secret == hashed.decode("ascii")
+
+    @pytest.mark.parametrize(
+        ("record", "data"),
+        [
+            (NormalizedSecretRecord, {"secret": "secret data past the limit"}),
+            (JoinedRecord, {"joined_on": "secret data"}),
+            (ExtendedRecord, {"password": "secret data", "secret": "secret data"}),
+        ],
+        ids=["constraint", "type", "missing-sibling"],
+    )
+    @pytest.mark.parametrize("from_json", [False, True], ids=["python", "json"])
+    async def test_error_message_hides_input(
+        self, record: type[BaseModel], data: dict[str, str], from_json: bool
+    ):
+        """Test that a refused model's message leaves out the values it was given."""
+
+        with pytest.raises(ValidationError) as refused:
+            if from_json:
+                record.model_validate_json(json.dumps(data))
+            else:
+                record.model_validate(data)
+
+        assert "secret data" not in str(refused.value)
+
+    @pytest.mark.parametrize(
+        ("secret", "error_type", "message"),
+        [
+            ("secret data past the limit", "string_too_long", "String should have at most 20 characters"),
+            ("secret data\n", "unprintable", "Text must be printable"),
+        ],
+        ids=["built-in", "custom"],
+    )
+    async def test_marked_field_hides_input_from_outer_schema(
+        self, secret: str, error_type: str, message: str
+    ):
+        """Test that a schema holding the model gets each error's type, place and message, but not the value."""
+
+        with pytest.raises(ValidationError) as refused:
+            TypeAdapter(list[NormalizedSecretRecord]).validate_python([{"secret": secret}])
+
+        (details,) = refused.value.errors()
+
+        assert (details["type"], details["loc"], details["msg"]) == (error_type, (0, "secret"), message)
+        assert "secret data" not in repr(details)
+        assert "secret data" not in str(refused.value)
 
     async def test_inherited_fields_processed(self):
         """Test that a subclass encrypts and hashes the annotated fields it declares beside inherited ones."""

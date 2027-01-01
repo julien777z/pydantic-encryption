@@ -3,11 +3,12 @@ import contextvars
 import sys
 from collections.abc import Coroutine, Mapping
 from functools import partial
-from typing import ClassVar, Final, Never, Self
+from typing import ClassVar, Final, LiteralString, Never, Self, cast
 
 from pydantic import BaseModel as PydanticBaseModel
-from pydantic import GetCoreSchemaHandler, ValidatorFunctionWrapHandler
+from pydantic import ConfigDict, GetCoreSchemaHandler, ValidationError, ValidatorFunctionWrapHandler
 from pydantic.fields import FieldInfo
+from pydantic_core import ErrorDetails, InitErrorDetails, PydanticCustomError
 from pydantic_core.core_schema import CoreSchema, json_or_python_schema, no_info_wrap_validator_function
 from pydantic_super_model import (
     AnnotatedFieldInfo,
@@ -40,6 +41,7 @@ if sys.version_info >= (3, 14):
 __all__ = ["BaseModel", "SecureModel"]
 
 FIELD_MARKERS: Final[tuple[type[FieldMarker], ...]] = (Encrypted, Hashed, BlindIndex)
+HIDDEN_INPUT: Final[str] = "<hidden>"
 
 deferred_models: contextvars.ContextVar[list["SecureModel"] | None] = contextvars.ContextVar(
     "deferred_models", default=None
@@ -64,15 +66,35 @@ def unparametrized(owner: type) -> type:
     return origin if isinstance(origin, type) else owner
 
 
+def hide_error_input(details: ErrorDetails) -> InitErrorDetails:
+    """Return one validation error with its input hidden."""
+
+    hidden = InitErrorDetails(
+        type=details["type"], loc=details["loc"], input=HIDDEN_INPUT, ctx=details.get("ctx", {})
+    )
+
+    if "url" not in details:
+        hidden["type"] = PydanticCustomError(
+            cast(LiteralString, details["type"]), cast(LiteralString, details["msg"]), details.get("ctx")
+        )
+
+    return hidden
+
+
 def keep_processed_value(
     processed_types: tuple[type[TaggedBytes], ...], value: object, handler: ValidatorFunctionWrapHandler
 ) -> object:
-    """Keep a value already processed for its field, and validate any other as the field declares."""
+    """Keep a value already processed for its field, and validate any other without showing it in errors."""
 
     if isinstance(value, processed_types):
         return value
 
-    return handler(value)
+    try:
+        return handler(value)
+    except ValidationError as error:
+        line_errors = [hide_error_input(details) for details in error.errors()]
+
+        raise ValidationError.from_exception_data(error.title, line_errors, hide_input=True) from None
 
 
 def processed_field_types(field: FieldInfo) -> tuple[type[TaggedBytes], ...]:
@@ -390,6 +412,8 @@ class SecureModel(SuperModelMixin):
 
 class BaseModel(SuperModelPydanticMixin, SecureModel):
     """Pydantic base model with automatic encryption, hashing, and blind indexing."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     @classmethod
     def __get_pydantic_core_schema__(

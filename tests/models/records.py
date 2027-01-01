@@ -3,6 +3,7 @@ from typing import Annotated, Generic, Self, TypeVar
 
 from pydantic import BaseModel as PydanticBaseModel
 from pydantic import ConfigDict, Field, RootModel, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 from pydantic_encryption import BaseModel, BlindIndex, BlindIndexMethod, Encrypted, Hashed
 
@@ -150,7 +151,10 @@ class NormalizedSecretRecord(BaseModel):
     @field_validator("secret")
     @classmethod
     def normalize_secret(cls, value: str) -> str:
-        """Return the text trimmed and in lower case."""
+        """Return the text trimmed and in lower case, refusing text that is not printable."""
+
+        if not value.isprintable():
+            raise PydanticCustomError("unprintable", "Text must be printable")
 
         return value.strip().lower()
 

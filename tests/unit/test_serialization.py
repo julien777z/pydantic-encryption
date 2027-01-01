@@ -161,6 +161,14 @@ class TestSerialization:
         with pytest.raises(RuntimeError, match="Unknown version"):
             decode_value(encoded)
 
+    def test_unknown_version_hides_value(self):
+        """Test that refusing a decrypted value without a version leaves the value out of the message."""
+
+        with pytest.raises(RuntimeError) as refused:
+            decode_value("secret data")
+
+        assert "secret data" not in str(refused.value)
+
     def test_unknown_type_refused(self):
         """Test that a type prefix this build does not write raises, naming it."""
 

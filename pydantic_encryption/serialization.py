@@ -81,7 +81,7 @@ def decode_value(value: str) -> EncryptableValue:
     version, _, remainder = value.partition(":")
 
     if version != VERSION_PREFIX:
-        raise RuntimeError(f"Unknown version: {version!r}")
+        raise RuntimeError(f"Unknown version: the decrypted value does not start with {VERSION_PREFIX!r}.")
 
     type_prefix, _, data = remainder.partition(":")
 

@@ -186,6 +186,18 @@ restored = User.model_validate(
 
 AWS KMS ciphertexts and blind indexes are not UTF-8 text. To write them as JSON, set `ser_json_bytes="base64"` in the model's `model_config`, and pass each value through `base64.urlsafe_b64decode` before naming it.
 
+## Secrets in Errors
+
+A model's validation error prints no input values. An `Encrypted`, `Hashed` or `BlindIndex` field also hides its value from `ValidationError.errors()` when it refuses Python data, including inside a plain Pydantic model.
+
+These outputs still carry input, each with a switch of its own:
+
+| Output | Switch |
+|--------|--------|
+| `errors()` and `json()` of JSON input, or of an error about the whole record, such as a missing field | `errors(include_input=False)`, `json(include_input=False)` |
+| A plain Pydantic model or `TypeAdapter` printing an error about JSON input, or about a whole record it holds | `hide_input_in_errors=True` in its own config |
+| SQLAlchemy's `StatementError`, which prints a statement's parameters when a value cannot be sealed | `create_engine(..., hide_parameters=True)` |
+
 ## SQLAlchemy Integration
 
 Install with `pip install "pydantic-encryption[sqlalchemy]"`.
