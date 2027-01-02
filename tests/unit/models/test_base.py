@@ -12,7 +12,15 @@ from uuid import uuid4
 
 import pytest
 from cryptography.fernet import InvalidToken
-from pydantic import TypeAdapter, ValidationError
+from pydantic import (
+    GetPydanticSchema,
+    PlainValidator,
+    SkipValidation,
+    TypeAdapter,
+    ValidateAs,
+    ValidationError,
+)
+from pydantic_core.core_schema import custom_error_schema
 from pydantic_super_model import AnnotatedFieldInfo
 from pytest import MarkDecorator
 
@@ -33,6 +41,7 @@ from tests.models.records import (
     Argon2Record,
     BareIndexRecord,
     Base64Record,
+    BoundedRecord,
     CopiedChildRecord,
     DeclaredIndexRecord,
     EncryptedRecord,
@@ -48,6 +57,7 @@ from tests.models.records import (
     LinkedRecord,
     MixedRecord,
     NestedRecord,
+    NewSecret,
     NewTypeRecord,
     NormalizedSecretRecord,
     OmittableRecord,
@@ -56,9 +66,11 @@ from tests.models.records import (
     PlainRecord,
     PlainValidatedRecord,
     QuotedAliasRecord,
+    QuotedSecret,
     RightSecretRecord,
     RootSecretRecord,
     SampleRecord,
+    SerializedRecord,
     SharedSecretRecord,
     StrictJoinedRecord,
     TaggedSecretRecord,
@@ -391,9 +403,10 @@ class TestSecureModel:
         [
             (TypeAdapter(QuotedAliasRecord), '{"secret": "secret data"}'),
             (TypeAdapter(NewTypeRecord), '{"secret": "secret data"}'),
+            (TypeAdapter(BoundedRecord), '{"secret": "secret data"}'),
             (QUOTED_ADAPTER, '[{"secret": "secret data"}]'),
         ],
-        ids=["quoted-alias", "new-type", "recursive-quoted-alias"],
+        ids=["quoted-alias", "new-type", "bounded-type-variable", "recursive-quoted-alias"],
     )
     async def test_hidden_marker_refused(self, holder: TypeAdapter[object], held: str, from_json: bool):
         """Test that a field whose marker processing cannot see is refused instead of kept in the clear."""
@@ -403,6 +416,40 @@ class TestSecureModel:
                 holder.validate_json(held)
             else:
                 holder.validate_python(json.loads(held))
+
+    @pytest.mark.parametrize("hidden", [NewSecret, QuotedSecret], ids=["new-type", "quoted-alias"])
+    @pytest.mark.parametrize(
+        "annotation",
+        [
+            SkipValidation(),
+            ValidateAs(str, str),
+            PlainValidator(str),
+            GetPydanticSchema(
+                lambda source, handler: custom_error_schema(
+                    handler(source), "refused", custom_error_message="Refused"
+                )
+            ),
+        ],
+        ids=["skip-validation", "validate-as", "plain-validator", "custom-error"],
+    )
+    async def test_hidden_marker_refused_under_replaced_schema(self, hidden: object, annotation: object):
+        """Test that a hidden marker is refused when an annotation replaces or wraps the schema holding it."""
+
+        class ReplacedRecord(BaseModel):
+            """Model replacing the schema of its marked field."""
+
+            secret: Annotated[hidden, annotation]
+
+        with pytest.raises(TypeError, match="'secret' of ReplacedRecord is marked Encrypted"):
+            ReplacedRecord(secret="secret data")
+
+    async def test_declared_serializer_applied_once_decrypted(self):
+        """Test that a serializer declared before the marker gets the decrypted value and never ciphertext."""
+
+        record = SerializedRecord(secret="secret data")
+
+        assert record.model_dump()["secret"] == record.secret
+        assert record.decrypt_data().model_dump() == {"secret": "SECRET DATA"}
 
     async def test_hidden_marker_refused_by_async_init(self):
         """Test that async construction refuses a field whose marker processing cannot see."""

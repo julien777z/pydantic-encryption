@@ -142,7 +142,14 @@ Encrypted columns and `Encrypted` model fields alike preserve the Python type of
 
 An enum member that is also one of these types is stored as its value. A `time` whose zone gives no fixed offset raises `ValueError`. A value of any other type raises `TypeError`, as does a `Hashed` or `BlindIndex` field holding neither `str` nor `bytes`.
 
-A marker belongs on a field of a `pydantic_encryption` model. Constructing a model raises `TypeError` naming the field when the marker is on a container's items, as in `list[Annotated[str, Encrypted]]`, or inside a type that hides it, such as a `NewType` or an alias written as a string. To encrypt a list's items, hold a list of models that each have an encrypted field. A marker inside a dataclass, a `TypedDict` or a plain Pydantic model has no effect.
+A marker belongs on a field of a `pydantic_encryption` model. Anywhere else, it does not process the value:
+
+| Where the marker is | What happens |
+|---------------------|--------------|
+| On a container's items, as in `list[Annotated[str, Encrypted]]` | Constructing the model raises `TypeError` naming the field. Hold a list of models that each have an encrypted field instead. |
+| Inside a `NewType`, an alias written as a string, or a type variable's bound | Constructing the model raises `TypeError` naming the field |
+| Inside one of those, under an annotation that discards the field's schema, such as a plain validator with a custom serializer | The value is kept as given, with no error |
+| Inside a dataclass, a `NamedTuple`, a `TypedDict` or a plain Pydantic model | The value is kept as given, with no error |
 
 ## Async Models
 

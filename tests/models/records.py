@@ -9,6 +9,7 @@ from pydantic import (
     ConfigDict,
     Discriminator,
     Field,
+    PlainSerializer,
     RootModel,
     Tag,
     TypeAdapter,
@@ -295,6 +296,21 @@ class NewTypeRecord(BaseModel):
     """Model whose marker sits in the type a new type is made from."""
 
     secret: NewSecret
+
+
+MarkedT = TypeVar("MarkedT", bound=Annotated[str, Encrypted])
+
+
+class BoundedRecord(BaseModel, Generic[MarkedT]):
+    """Generic model whose marker sits in the bound of its type parameter."""
+
+    secret: MarkedT
+
+
+class SerializedRecord(BaseModel):
+    """Model declaring how the text it encrypts is serialized."""
+
+    secret: Annotated[str, PlainSerializer(str.upper), Encrypted]
 
 
 class RecursiveQuotedRecord(BaseModel):

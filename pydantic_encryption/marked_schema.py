@@ -9,8 +9,26 @@ from pydantic_encryption.types import PROCESSED_TYPES_KEY
 __all__ = ["schema_markers"]
 
 
+def replaced_schemas(schema: CoreSchema) -> list[CoreSchema]:
+    """Return the schema a schema stands in for, which its serializer names, refusing one that hides it."""
+
+    serialization = schema.get("serialization")
+
+    if (
+        serialization is not None
+        and serialization["type"] == "function-wrap"
+        and (replaced := serialization.get("schema")) is not None
+    ):
+        return [replaced]
+
+    if schema["type"] == "function-plain":
+        raise LookupError("A plain validator's schema does not name the schema it replaces.")
+
+    return []
+
+
 def wrapped_schemas(schema: CoreSchema, handler: GetCoreSchemaHandler) -> list[CoreSchema]:
-    """Return the schemas that validate the same value as a schema, refusing one that hides them."""
+    """Return the schemas inside a schema that validate the same value."""
 
     if schema["type"] == "definition-ref":
         return [handler.resolve_ref_schema(schema)]
@@ -21,6 +39,8 @@ def wrapped_schemas(schema: CoreSchema, handler: GetCoreSchemaHandler) -> list[C
         or schema["type"] == "function-before"
         or schema["type"] == "function-wrap"
         or schema["type"] == "function-after"
+        or schema["type"] == "custom-error"
+        or schema["type"] == "definitions"
     ):
         return [schema["schema"]]
 
@@ -41,14 +61,6 @@ def wrapped_schemas(schema: CoreSchema, handler: GetCoreSchemaHandler) -> list[C
 
     if schema["type"] == "lax-or-strict":
         return [schema["lax_schema"], schema["strict_schema"]]
-
-    if schema["type"] == "function-plain":
-        serialization = schema.get("serialization")
-
-        if serialization is None or serialization["type"] != "function-wrap" or "schema" not in serialization:
-            raise LookupError("A plain validator's schema does not name the schema it replaces.")
-
-        return [serialization["schema"]]
 
     return []
 
@@ -97,13 +109,13 @@ def schema_markers(
         seen |= {visit}
 
     try:
-        wrapped = wrapped_schemas(schema, handler)
+        same_value_schemas = [*wrapped_schemas(schema, handler), *replaced_schemas(schema)]
     except LookupError:
         yield SchemaMarker(processed_type=None, in_container=in_container)
 
         return
 
-    for inner_schema in wrapped:
+    for inner_schema in same_value_schemas:
         yield from schema_markers(inner_schema, handler, in_container, seen)
 
     for item_schema in item_schemas(schema):
