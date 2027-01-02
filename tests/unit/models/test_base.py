@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import warnings
+from collections import Counter, OrderedDict, deque
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Annotated, Final
@@ -26,6 +27,7 @@ from tests.models.kms import FakeSyncKMSClient
 from tests.models.records import (
     ALIAS_ADAPTER,
     LATER_NAMED_ADAPTER,
+    QUOTED_ADAPTER,
     AgedRecord,
     AnyEncryptedRecord,
     Argon2Record,
@@ -46,15 +48,20 @@ from tests.models.records import (
     LinkedRecord,
     MixedRecord,
     NestedRecord,
+    NewTypeRecord,
     NormalizedSecretRecord,
+    OmittableRecord,
     OptionalIndexedRecord,
     OptionalRecord,
     PlainRecord,
+    PlainValidatedRecord,
+    QuotedAliasRecord,
     RightSecretRecord,
     RootSecretRecord,
     SampleRecord,
     SharedSecretRecord,
     StrictJoinedRecord,
+    TaggedSecretRecord,
     TextIndexedRecord,
     WrappingRecord,
 )
@@ -257,8 +264,25 @@ class TestSecureModel:
             (TextIndexedRecord, {"lookup_index": "sample"}),
             (NestedRecord, {"secret": "secret data", "child": {"secret": "child secret"}}),
             (LinkedRecord, {"secret": "secret data", "source": {"secret": "source secret"}}),
+            (PlainValidatedRecord, {"secret": "secret data"}),
+            (TaggedSecretRecord, {"secret": "secret data"}),
+            (OmittableRecord, {"secret": "secret data"}),
+            (OmittableRecord, {}),
         ],
-        ids=["text", "optional", "date", "strict", "normalized", "blind-index", "nested", "mutual"],
+        ids=[
+            "text",
+            "optional",
+            "date",
+            "strict",
+            "normalized",
+            "blind-index",
+            "nested",
+            "mutual",
+            "plain-validator",
+            "tagged-union",
+            "omittable",
+            "omitted",
+        ],
     )
     async def test_dumped_model_reloads(
         self, asynchronous: bool, record: type[BaseModel], data: dict[str, object]
@@ -352,6 +376,63 @@ class TestSecureModel:
 
         assert field_errors
         assert "1234" not in repr(field_errors)
+
+    async def test_plain_validator_hides_input(self):
+        """Test that an encrypted field checked by a plain validator hides the value it refuses."""
+
+        with pytest.raises(ValidationError) as refused:
+            PlainValidatedRecord(secret="secret data past the limit")
+
+        assert "secret data" not in repr(refused.value.errors())
+
+    @pytest.mark.parametrize("from_json", [False, True], ids=["python", "json"])
+    @pytest.mark.parametrize(
+        ("holder", "held"),
+        [
+            (TypeAdapter(QuotedAliasRecord), '{"secret": "secret data"}'),
+            (TypeAdapter(NewTypeRecord), '{"secret": "secret data"}'),
+            (QUOTED_ADAPTER, '[{"secret": "secret data"}]'),
+        ],
+        ids=["quoted-alias", "new-type", "recursive-quoted-alias"],
+    )
+    async def test_hidden_marker_refused(self, holder: TypeAdapter[object], held: str, from_json: bool):
+        """Test that a field whose marker processing cannot see is refused instead of kept in the clear."""
+
+        with pytest.raises(TypeError, match="'secret' of .* is marked Encrypted"):
+            if from_json:
+                holder.validate_json(held)
+            else:
+                holder.validate_python(json.loads(held))
+
+    async def test_hidden_marker_refused_by_async_init(self):
+        """Test that async construction refuses a field whose marker processing cannot see."""
+
+        with pytest.raises(TypeError, match="'secret' of .* is marked Encrypted"):
+            await QuotedAliasRecord.async_init(secret="secret data")
+
+    @pytest.mark.parametrize(
+        ("container", "value"),
+        [
+            (list[Annotated[str, Encrypted]], ["secret data"]),
+            (deque[Annotated[str, Encrypted]], ["secret data"]),
+            (tuple[int, Annotated[str, Encrypted]], [1, "secret data"]),
+            (dict[str, Annotated[str, Encrypted]], {"first": "secret data"}),
+            (OrderedDict[str, Annotated[str, Encrypted]], {"first": "secret data"}),
+            (Counter[Annotated[str, Encrypted]], {"secret data": 1}),
+            (Annotated[str, Encrypted] | list[Annotated[str, Encrypted]], "secret data"),
+        ],
+        ids=["list", "deque", "tuple", "dict", "ordered-dict", "counter", "field-and-items"],
+    )
+    async def test_marked_container_items_refused(self, container: object, value: object):
+        """Test that a marker on a container's items is refused instead of leaving them in the clear."""
+
+        class ContainerRecord(BaseModel):
+            """Model marking the items of the container under test."""
+
+            secrets: container
+
+        with pytest.raises(TypeError, match="'secrets' of ContainerRecord marks the items"):
+            ContainerRecord(secrets=value)
 
     @ASYNC_PATHS
     async def test_text_resembling_ciphertext_encrypted(self, asynchronous: bool):

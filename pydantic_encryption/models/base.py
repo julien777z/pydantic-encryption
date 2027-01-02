@@ -1,10 +1,11 @@
 import asyncio
 import contextvars
 import sys
-from collections.abc import Coroutine, Mapping
+from collections.abc import Callable, Coroutine, Iterator, Mapping
 from functools import partial
 from typing import ClassVar, Final, LiteralString, Never, Self, cast
 
+from pydantic import MISSING
 from pydantic import BaseModel as PydanticBaseModel
 from pydantic import ConfigDict, GetCoreSchemaHandler, ValidationError, ValidatorFunctionWrapHandler
 from pydantic_core import ErrorDetails, InitErrorDetails, PydanticCustomError
@@ -21,10 +22,11 @@ from pydantic_encryption.adapters.blind_index.factory import resolve_blind_index
 from pydantic_encryption.adapters.hashing.argon2 import Argon2Adapter
 from pydantic_encryption.adapters.registry import configured_encryption_backend, get_blind_index_backend
 from pydantic_encryption.context import derive_field_context
+from pydantic_encryption.marked_schema import schema_markers
+from pydantic_encryption.models.schema_marker import SchemaMarker
 from pydantic_encryption.normalization import normalize_value
 from pydantic_encryption.serialization import async_decode_value, decode_value, encode_value
 from pydantic_encryption.types import (
-    PROCESSED_TYPES_KEY,
     BlindIndex,
     BlindIndexValue,
     Encrypted,
@@ -98,7 +100,7 @@ def keep_processed_value(
 
 
 def keep_marked_value(
-    model: type[SuperModelMixin], field_name: str, value: object, handler: ValidatorFunctionWrapHandler
+    model: type["SecureModel"], field_name: str, value: object, handler: ValidatorFunctionWrapHandler
 ) -> object:
     """Keep a value already processed for the field's markers, read from the model once it is built."""
 
@@ -114,46 +116,8 @@ def keep_marked_value(
     return keep_processed_value(processed_types, value, handler)
 
 
-def marked_processed_types(
-    schema: CoreSchema, handler: GetCoreSchemaHandler
-) -> tuple[type[TaggedBytes], ...]:
-    """Return the types the markers on a field's schema, or on what it wraps, give its processed values."""
-
-    inner_schemas: list[CoreSchema] = []
-
-    if schema["type"] == "definition-ref":
-        inner_schemas.append(handler.resolve_ref_schema(schema))
-    elif (
-        schema["type"] == "default"
-        or schema["type"] == "nullable"
-        or schema["type"] == "function-before"
-        or schema["type"] == "function-wrap"
-        or schema["type"] == "function-after"
-    ):
-        inner_schemas.append(schema["schema"])
-    elif schema["type"] == "union":
-        inner_schemas.extend(
-            choice[0] if isinstance(choice, tuple) else choice for choice in schema["choices"]
-        )
-    elif schema["type"] == "chain":
-        inner_schemas.extend(schema["steps"])
-    elif schema["type"] == "json-or-python":
-        inner_schemas.append(schema["python_schema"])
-    elif schema["type"] == "lax-or-strict":
-        inner_schemas.append(schema["lax_schema"])
-
-    return (
-        *(schema.get("metadata") or {}).get(PROCESSED_TYPES_KEY, ()),
-        *(
-            processed_type
-            for inner_schema in inner_schemas
-            for processed_type in marked_processed_types(inner_schema, handler)
-        ),
-    )
-
-
 def keep_processed_first(
-    schema: CoreSchema, handler: GetCoreSchemaHandler, model: type[SuperModelMixin], field_name: str
+    schema: CoreSchema, handler: GetCoreSchemaHandler, model: type["SecureModel"], field_name: str
 ) -> CoreSchema:
     """Return a field's schema, keeping a processed value ahead of everything the field declares."""
 
@@ -162,15 +126,21 @@ def keep_processed_first(
 
         return schema
 
-    try:
-        processed_types = marked_processed_types(schema, handler)
-    except LookupError:
-        keep_value = partial(keep_marked_value, model, field_name)
-    else:
-        if not processed_types:
-            return schema
+    markers = tuple(schema_markers(schema, handler))
 
+    if markers:
+        model._unchecked_markers[field_name] = partial(schema_markers, schema, handler)
+
+    own_types = [marker.processed_type for marker in markers if not marker.in_container]
+    processed_types = tuple(processed_type for processed_type in own_types if processed_type is not None)
+
+    if not own_types:
+        return schema
+
+    if len(processed_types) == len(own_types):
         keep_value = partial(keep_processed_value, processed_types)
+    else:
+        keep_value = partial(keep_marked_value, model, field_name)
 
     return json_or_python_schema(
         json_schema=schema,
@@ -179,7 +149,7 @@ def keep_processed_first(
 
 
 def keep_processed_fields(
-    schema: CoreSchema, handler: GetCoreSchemaHandler, model: type[SuperModelMixin]
+    schema: CoreSchema, handler: GetCoreSchemaHandler, model: type["SecureModel"]
 ) -> None:
     """Keep processed values in every marked field of a model's schema."""
 
@@ -203,6 +173,7 @@ class SecureModel(SuperModelMixin):
     _encryption_method: ClassVar[EncryptionMethod | None] = None
     _encryption_key: ClassVar[str | None] = None
     _blind_index_key: ClassVar[str | None] = None
+    _unchecked_markers: ClassVar[dict[str, Callable[[], Iterator[SchemaMarker]]]] = {}
 
     def __init_subclass__(
         cls,
@@ -229,12 +200,12 @@ class SecureModel(SuperModelMixin):
 
     @staticmethod
     def nonempty_field_values(fields: dict[str, AnnotatedFieldInfo]) -> dict[str, object]:
-        """Extract raw values from annotated field info, dropping ``None`` entries."""
+        """Extract raw values from annotated field info, dropping ``None`` and missing entries."""
 
         return {
             field_name: annotated_field.value
             for field_name, annotated_field in fields.items()
-            if annotated_field.value is not None
+            if annotated_field.value is not None and annotated_field.value is not MISSING
         }
 
     @staticmethod
@@ -449,8 +420,40 @@ class SecureModel(SuperModelMixin):
 
         return True
 
+    @classmethod
+    def assert_markers_found(cls) -> None:
+        """Refuse a model holding a marker that processing would miss, leaving its value in the clear."""
+
+        if not cls._unchecked_markers:
+            return
+
+        for field_name, read_markers in cls._unchecked_markers.items():
+            schema_types: dict[bool, set[type[TaggedBytes] | None]] = {True: set(), False: set()}
+
+            for schema_marker in read_markers():
+                schema_types[schema_marker.in_container].add(schema_marker.processed_type)
+
+            for marker in FIELD_MARKERS:
+                if marker.processed_type in schema_types[True]:
+                    raise TypeError(
+                        f"Field {field_name!r} of {cls.__name__} marks the items of a container with "
+                        f"{marker.__name__}, which processes none of them. The marker belongs on the field."
+                    )
+
+                is_marked = marker.processed_type in schema_types[False]
+
+                if is_marked and field_name not in collect_annotated_fields(cls, marker):
+                    raise TypeError(
+                        f"Field {field_name!r} of {cls.__name__} is marked {marker.__name__} through an "
+                        "annotation that hides the marker from processing. Put the marker on the field itself."
+                    )
+
+        cls._unchecked_markers = {}
+
     def default_post_init(self) -> None:
         """Post-initialization hook that runs sync encrypt + hash + blind-index."""
+
+        self.assert_markers_found()
 
         if self.defer_crypto():
             return
@@ -482,6 +485,7 @@ class BaseModel(SuperModelPydanticMixin, SecureModel):
         schema = handler(source)
 
         if not cls.__pydantic_complete__:
+            cls._unchecked_markers = {}
             keep_processed_fields(schema, handler, cls)
 
         return schema

@@ -87,12 +87,15 @@ class FieldMarker:
         schema = handler(source_type)
         metadata = schema.get("metadata") or {}
 
-        schema["metadata"] = {
-            **metadata,
-            PROCESSED_TYPES_KEY: (*metadata.get(PROCESSED_TYPES_KEY, ()), cls.processed_type),
-        }
+        processed_types = (*metadata.get(PROCESSED_TYPES_KEY, ()), cls.processed_type)
+        declared_schema = schema.copy()
 
-        schema["serialization"] = wrap_serializer_function_ser_schema(serialize_processed_value)
+        schema["metadata"] = {**metadata, PROCESSED_TYPES_KEY: processed_types}
+        declared_schema["metadata"] = {**metadata, PROCESSED_TYPES_KEY: processed_types}
+
+        schema["serialization"] = wrap_serializer_function_ser_schema(
+            serialize_processed_value, schema=declared_schema
+        )
 
         return schema
 

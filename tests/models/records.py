@@ -1,8 +1,20 @@
 from datetime import date
-from typing import Annotated, Final, Generic, Self, TypeVar
+from typing import Annotated, Final, Generic, NewType, Self, TypeVar
 
+from pydantic import (
+    MISSING,
+)
 from pydantic import BaseModel as PydanticBaseModel
-from pydantic import ConfigDict, Field, RootModel, TypeAdapter, field_validator, model_validator
+from pydantic import (
+    ConfigDict,
+    Discriminator,
+    Field,
+    RootModel,
+    Tag,
+    TypeAdapter,
+    field_validator,
+    model_validator,
+)
 from pydantic_core import PydanticCustomError
 from typing_extensions import TypeAliasType
 
@@ -236,6 +248,66 @@ class AliasedRecord(BaseModel):
 SecretOrRecords = TypeAliasType("SecretOrRecords", Annotated[str, Encrypted] | list[AliasedRecord])
 
 ALIAS_ADAPTER: Final[TypeAdapter[str | list[AliasedRecord]]] = TypeAdapter(SecretOrRecords)
+
+
+class PlainValidatedRecord(BaseModel):
+    """Model whose encrypted field is checked by a validator replacing its declared one."""
+
+    secret: Annotated[str, Encrypted]
+
+    @field_validator("secret", mode="plain")
+    @classmethod
+    def require_short_text(cls, value: object) -> str:
+        """Return the value as text, refusing any other type and long text."""
+
+        if not isinstance(value, str) or len(value) > 20:
+            raise ValueError("Expected short text")
+
+        return value
+
+
+class TaggedSecretRecord(BaseModel):
+    """Model whose encrypted field picks between marked types with a function."""
+
+    secret: Annotated[
+        Annotated[str, Encrypted, Tag("text")] | Annotated[int, Encrypted, Tag("number")],
+        Discriminator(lambda value: "number" if isinstance(value, int) else "text"),
+    ]
+
+
+class OmittableRecord(BaseModel):
+    """Model whose encrypted field may be left out of it."""
+
+    secret: Annotated[str, Encrypted] | MISSING = MISSING
+
+
+QuotedSecret = TypeAliasType("QuotedSecret", "Annotated[str, Encrypted]")
+NewSecret = NewType("NewSecret", Annotated[str, Encrypted])
+
+
+class QuotedAliasRecord(BaseModel):
+    """Model whose marker sits in an alias written as a string."""
+
+    secret: QuotedSecret
+
+
+class NewTypeRecord(BaseModel):
+    """Model whose marker sits in the type a new type is made from."""
+
+    secret: NewSecret
+
+
+class RecursiveQuotedRecord(BaseModel):
+    """Model whose marker sits in an alias written as a string that holds the model in turn."""
+
+    secret: "QuotedSecretOrRecords"
+
+
+QuotedSecretOrRecords = TypeAliasType(
+    "QuotedSecretOrRecords", "Annotated[str, Encrypted] | list[RecursiveQuotedRecord]"
+)
+
+QUOTED_ADAPTER: Final[TypeAdapter[str | list[RecursiveQuotedRecord]]] = TypeAdapter(QuotedSecretOrRecords)
 
 
 class DeclaredIndexRecord(BaseModel, blind_index_key="sample-model-index-key"):
