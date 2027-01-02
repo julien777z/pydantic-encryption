@@ -9,7 +9,9 @@ from pydantic import (
     ConfigDict,
     Discriminator,
     Field,
+    GetPydanticSchema,
     PlainSerializer,
+    PlainValidator,
     RootModel,
     Tag,
     TypeAdapter,
@@ -17,11 +19,29 @@ from pydantic import (
     model_validator,
 )
 from pydantic_core import PydanticCustomError
+from pydantic_core.core_schema import any_schema, no_info_after_validator_function
 from typing_extensions import TypeAliasType
 
 from pydantic_encryption import BaseModel, BlindIndex, BlindIndexMethod, Encrypted, Hashed
 
 ExtraT = TypeVar("ExtraT")
+
+
+def read_text(value: object) -> str:
+    """Return text or the text bytes hold, refusing any other type."""
+
+    if isinstance(value, bytes):
+        return value.decode("latin-1")
+
+    if not isinstance(value, str):
+        raise ValueError("Expected text")
+
+    return value
+
+
+REPLACED_SCHEMA: Final[GetPydanticSchema] = GetPydanticSchema(
+    lambda _source, _handler: no_info_after_validator_function(read_text, any_schema())
+)
 
 
 class PlainRecord(BaseModel):
@@ -231,6 +251,17 @@ class LaterNamedRecord(BaseModel):
 LaterText = str
 
 
+class LaterReplacedRecord(BaseModel):
+    """Model replacing the schema of an encrypted field whose type the module defines after it."""
+
+    secret: "Annotated[LaterSecret, Encrypted, REPLACED_SCHEMA]"
+
+
+LaterSecret = str
+
+LATER_REPLACED_ADAPTER: Final[TypeAdapter[list[LaterReplacedRecord]]] = TypeAdapter(list[LaterReplacedRecord])
+
+
 class LaterNamedParentRecord(BaseModel):
     """Model built while the model it holds still has an unresolved field."""
 
@@ -265,6 +296,20 @@ class PlainValidatedRecord(BaseModel):
             raise ValueError("Expected short text")
 
         return value
+
+
+class ReplacedSchemaRecord(BaseModel):
+    """Model replacing the schema of a field of every marker."""
+
+    secret: Annotated[str, Encrypted, REPLACED_SCHEMA]
+    password: Annotated[str, Hashed, REPLACED_SCHEMA]
+    lookup_index: Annotated[str, BlindIndex(BlindIndexMethod.HMAC_SHA256), REPLACED_SCHEMA]
+
+
+class UnmarkedValidatedRecord(BaseModel):
+    """Model whose only field has a plain validator, a serializer and no marker."""
+
+    name: Annotated[str, PlainValidator(str), PlainSerializer(str)]
 
 
 class TaggedSecretRecord(BaseModel):

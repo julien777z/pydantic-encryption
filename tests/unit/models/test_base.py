@@ -8,6 +8,7 @@ from collections import Counter, OrderedDict, deque
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Annotated, Final
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -35,6 +36,7 @@ from tests.models.kms import FakeSyncKMSClient
 from tests.models.records import (
     ALIAS_ADAPTER,
     LATER_NAMED_ADAPTER,
+    LATER_REPLACED_ADAPTER,
     QUOTED_ADAPTER,
     AgedRecord,
     AnyEncryptedRecord,
@@ -67,6 +69,7 @@ from tests.models.records import (
     PlainValidatedRecord,
     QuotedAliasRecord,
     QuotedSecret,
+    ReplacedSchemaRecord,
     RightSecretRecord,
     RootSecretRecord,
     SampleRecord,
@@ -75,6 +78,7 @@ from tests.models.records import (
     StrictJoinedRecord,
     TaggedSecretRecord,
     TextIndexedRecord,
+    UnmarkedValidatedRecord,
     WrappingRecord,
 )
 from tests.unit.utils import ASYNC_PATHS, NO_SQLALCHEMY_SCRIPT, build, decrypt, deferred_crypto
@@ -85,8 +89,9 @@ LATER_NAMED_HOLDERS: Final[MarkDecorator] = pytest.mark.parametrize(
         (LATER_NAMED_ADAPTER, '[{"secret": %s}]'),
         (TypeAdapter(LaterNamedParentRecord), '{"children": [{"secret": %s}]}'),
         (ALIAS_ADAPTER, '[{"secret": %s}]'),
+        (LATER_REPLACED_ADAPTER, '[{"secret": %s}]'),
     ],
-    ids=["adapter", "parent", "alias"],
+    ids=["adapter", "parent", "alias", "replaced-schema"],
 )
 
 
@@ -280,6 +285,10 @@ class TestSecureModel:
             (TaggedSecretRecord, {"secret": "secret data"}),
             (OmittableRecord, {"secret": "secret data"}),
             (OmittableRecord, {}),
+            (
+                ReplacedSchemaRecord,
+                {"secret": "secret data", "password": "secret data", "lookup_index": "sample"},
+            ),
         ],
         ids=[
             "text",
@@ -294,6 +303,7 @@ class TestSecureModel:
             "tagged-union",
             "omittable",
             "omitted",
+            "replaced-schema",
         ],
     )
     async def test_dumped_model_reloads(
@@ -685,6 +695,16 @@ class TestSecureModel:
         MixedRecord(name="sample name", secret="secret data", password="secret", lookup_index="sample")
 
         assert requested == [(Encrypted,), (Hashed,), (BlindIndex,)]
+
+    async def test_unmarked_field_validates_without_lookup(self, monkeypatch: pytest.MonkeyPatch):
+        """Test that validating an unmarked field behind a plain validator looks up no annotations."""
+
+        lookup = Mock()
+        monkeypatch.setattr("pydantic_encryption.models.base.collect_annotated_fields", lookup)
+
+        UnmarkedValidatedRecord(name="sample name")
+
+        lookup.assert_not_called()
 
     @pytest.mark.parametrize(
         ("record", "data", "phase", "expected_type"),

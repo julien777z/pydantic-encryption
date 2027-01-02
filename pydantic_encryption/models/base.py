@@ -15,6 +15,7 @@ from pydantic_super_model import (
     SuperModelMixin,
     SuperModelPydanticMixin,
     collect_annotated_fields,
+    find_annotation_match,
 )
 
 from pydantic_encryption.adapters.base import BlindIndexAdapter, EncryptionAdapter
@@ -117,7 +118,7 @@ def keep_marked_value(
 
 
 def keep_processed_first(
-    schema: CoreSchema, handler: GetCoreSchemaHandler, model: type["SecureModel"], field_name: str
+    schema: CoreSchema, handler: GetCoreSchemaHandler, model: type["BaseModel"], field_name: str
 ) -> CoreSchema:
     """Return a field's schema, keeping a processed value ahead of everything the field declares."""
 
@@ -131,16 +132,26 @@ def keep_processed_first(
     if markers:
         model._unchecked_markers[field_name] = partial(schema_markers, schema, handler)
 
-    own_types = [marker.processed_type for marker in markers if not marker.in_container]
+    own_types = {marker.processed_type for marker in markers if not marker.in_container}
+    fields_complete = model.__pydantic_fields_complete__
+
+    if fields_complete:
+        annotation = model.model_fields[field_name].rebuild_annotation()
+
+        own_types |= {
+            marker.processed_type
+            for marker in FIELD_MARKERS
+            if find_annotation_match(annotation, (marker,)) is not None
+        }
+
     processed_types = tuple(processed_type for processed_type in own_types if processed_type is not None)
 
-    if not own_types:
-        return schema
-
-    if len(processed_types) == len(own_types):
+    if not fields_complete and (not own_types or None in own_types):
+        keep_value = partial(keep_marked_value, model, field_name)
+    elif processed_types:
         keep_value = partial(keep_processed_value, processed_types)
     else:
-        keep_value = partial(keep_marked_value, model, field_name)
+        return schema
 
     return json_or_python_schema(
         json_schema=schema,
@@ -149,7 +160,7 @@ def keep_processed_first(
 
 
 def keep_processed_fields(
-    schema: CoreSchema, handler: GetCoreSchemaHandler, model: type["SecureModel"]
+    schema: CoreSchema, handler: GetCoreSchemaHandler, model: type["BaseModel"]
 ) -> None:
     """Keep processed values in every marked field of a model's schema."""
 
