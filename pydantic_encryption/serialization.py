@@ -81,37 +81,40 @@ def decode_value(value: str) -> EncryptableValue:
     version, _, remainder = value.partition(":")
 
     if version != VERSION_PREFIX:
-        raise RuntimeError(f"Unknown version: {version!r}")
+        raise RuntimeError(f"Unknown version: the decrypted value does not start with {VERSION_PREFIX!r}.")
 
     type_prefix, _, data = remainder.partition(":")
 
-    match type_prefix:
-        case TypePrefix.DATETIME:
-            return datetime.fromisoformat(data)
-        case TypePrefix.DATE:
-            return date.fromisoformat(data)
-        case TypePrefix.TIME:
-            return time.fromisoformat(data)
-        case TypePrefix.TIMEDELTA:
-            days, seconds, microseconds = (int(part) for part in data.split(","))
+    try:
+        match type_prefix:
+            case TypePrefix.DATETIME:
+                return datetime.fromisoformat(data)
+            case TypePrefix.DATE:
+                return date.fromisoformat(data)
+            case TypePrefix.TIME:
+                return time.fromisoformat(data)
+            case TypePrefix.TIMEDELTA:
+                days, seconds, microseconds = (int(part) for part in data.split(","))
 
-            return timedelta(days=days, seconds=seconds, microseconds=microseconds)
-        case TypePrefix.BYTES:
-            return base64.b64decode(data)
-        case TypePrefix.BOOL:
-            return data == "true"
-        case TypePrefix.INT:
-            return int(data)
-        case TypePrefix.FLOAT:
-            return float(data)
-        case TypePrefix.DECIMAL:
-            return Decimal(data)
-        case TypePrefix.UUID:
-            return UUID(data)
-        case TypePrefix.STR:
-            return data
-        case _:
-            raise RuntimeError(f"Unknown type: {type_prefix!r}")
+                return timedelta(days=days, seconds=seconds, microseconds=microseconds)
+            case TypePrefix.BYTES:
+                return base64.b64decode(data)
+            case TypePrefix.BOOL:
+                return data == "true"
+            case TypePrefix.INT:
+                return int(data)
+            case TypePrefix.FLOAT:
+                return float(data)
+            case TypePrefix.DECIMAL:
+                return Decimal(data)
+            case TypePrefix.UUID:
+                return UUID(data)
+            case TypePrefix.STR:
+                return data
+            case _:
+                raise RuntimeError("Unknown type: the decrypted value does not name a supported type.")
+    except ValueError:
+        raise ValueError(f"The decrypted value does not hold a valid {type_prefix}.") from None
 
 
 async def async_decode_value(value: Awaitable[str]) -> EncryptableValue:

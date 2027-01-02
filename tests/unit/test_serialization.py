@@ -1,6 +1,7 @@
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
+from traceback import format_exception
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -161,8 +162,42 @@ class TestSerialization:
         with pytest.raises(RuntimeError, match="Unknown version"):
             decode_value(encoded)
 
-    def test_unknown_type_refused(self):
-        """Test that a type prefix this build does not write raises, naming it."""
+    def test_unknown_version_hides_value(self):
+        """Test that refusing a decrypted value without a version leaves the value out of the message."""
 
-        with pytest.raises(RuntimeError, match="Unknown type: 'mystery'"):
+        with pytest.raises(RuntimeError) as refused:
+            decode_value("secret data")
+
+        assert "secret data" not in str(refused.value)
+
+    def test_unknown_type_refused(self):
+        """Test that a type prefix this build does not write raises."""
+
+        with pytest.raises(RuntimeError, match="Unknown type"):
             decode_value("v1:mystery:secret data")
+
+    @pytest.mark.parametrize(
+        ("encoded", "error"),
+        [
+            ("v1:secret data", RuntimeError),
+            *(
+                (f"v1:{prefix}:secret data", ValueError)
+                for prefix in (
+                    TypePrefix.DATETIME,
+                    TypePrefix.DATE,
+                    TypePrefix.TIME,
+                    TypePrefix.TIMEDELTA,
+                    TypePrefix.INT,
+                    TypePrefix.FLOAT,
+                )
+            ),
+        ],
+        ids=["untyped", "datetime", "date", "time", "timedelta", "int", "float"],
+    )
+    def test_undecodable_value_hidden(self, encoded: str, error: type[Exception]):
+        """Test that refusing a decrypted value leaves the value out of the printed traceback."""
+
+        with pytest.raises(error) as refused:
+            decode_value(encoded)
+
+        assert "secret data" not in "".join(format_exception(refused.value))

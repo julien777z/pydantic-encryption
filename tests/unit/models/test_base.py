@@ -1,16 +1,29 @@
 import asyncio
+import base64
+import json
 import subprocess
 import sys
 import warnings
+from collections import Counter, OrderedDict, deque
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Final
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
 from cryptography.fernet import InvalidToken
-from pydantic import ValidationError
+from pydantic import (
+    GetPydanticSchema,
+    PlainValidator,
+    SkipValidation,
+    TypeAdapter,
+    ValidateAs,
+    ValidationError,
+)
+from pydantic_core.core_schema import custom_error_schema
 from pydantic_super_model import AnnotatedFieldInfo
+from pytest import MarkDecorator
 
 from pydantic_encryption import BaseModel, BlindIndex, BlindIndexMethod, Encrypted, Hashed
 from pydantic_encryption.adapters.blind_index.hmac_sha256 import HMACSHA256Adapter
@@ -19,32 +32,67 @@ from pydantic_encryption.config import settings
 from pydantic_encryption.context import derive_field_context
 from pydantic_encryption.serialization import decode_value
 from pydantic_encryption.types import BlindIndexValue, EncryptedValue, HashedValue
+from tests.models.kms import FakeSyncKMSClient
 from tests.models.records import (
+    ALIAS_ADAPTER,
+    LATER_NAMED_ADAPTER,
+    LATER_REPLACED_ADAPTER,
+    QUOTED_ADAPTER,
     AgedRecord,
     AnyEncryptedRecord,
     Argon2Record,
     BareIndexRecord,
+    Base64Record,
+    BoundedRecord,
     CopiedChildRecord,
     DeclaredIndexRecord,
     EncryptedRecord,
     ExtendedRecord,
+    FrozenFieldsRecord,
+    FrozenRecord,
     GenericSecretRecord,
     HashedRecord,
     IndexedRecord,
     JoinedRecord,
+    LaterNamedParentRecord,
     LeftSecretRecord,
+    LinkedRecord,
     MixedRecord,
     NestedRecord,
+    NewSecret,
+    NewTypeRecord,
+    NormalizedSecretRecord,
+    OmittableRecord,
     OptionalIndexedRecord,
     OptionalRecord,
     PlainRecord,
+    PlainValidatedRecord,
+    QuotedAliasRecord,
+    QuotedSecret,
+    ReplacedSchemaRecord,
     RightSecretRecord,
+    RootSecretRecord,
     SampleRecord,
+    SerializedRecord,
     SharedSecretRecord,
+    StrictJoinedRecord,
+    TaggedSecretRecord,
     TextIndexedRecord,
+    UnmarkedValidatedRecord,
     WrappingRecord,
 )
 from tests.unit.utils import ASYNC_PATHS, NO_SQLALCHEMY_SCRIPT, build, decrypt, deferred_crypto
+
+LATER_NAMED_HOLDERS: Final[MarkDecorator] = pytest.mark.parametrize(
+    ("holder", "held"),
+    [
+        (LATER_NAMED_ADAPTER, '[{"secret": %s}]'),
+        (TypeAdapter(LaterNamedParentRecord), '{"children": [{"secret": %s}]}'),
+        (ALIAS_ADAPTER, '[{"secret": %s}]'),
+        (LATER_REPLACED_ADAPTER, '[{"secret": %s}]'),
+    ],
+    ids=["adapter", "parent", "alias", "replaced-schema"],
+)
 
 
 class TestSecureModel:
@@ -221,6 +269,306 @@ class TestSecureModel:
         assert record.data == sealed
         assert (await decrypt(record, asynchronous)).data == "secret data"
 
+    @ASYNC_PATHS
+    @pytest.mark.parametrize(
+        ("record", "data"),
+        [
+            (EncryptedRecord, {"secret": "secret data"}),
+            (OptionalRecord, {"secret": "secret data", "password": "secret data"}),
+            (JoinedRecord, {"joined_on": date(1990, 5, 4)}),
+            (StrictJoinedRecord, {"joined_on": date(1990, 5, 4)}),
+            (NormalizedSecretRecord, {"secret": "secret data"}),
+            (TextIndexedRecord, {"lookup_index": "sample"}),
+            (NestedRecord, {"secret": "secret data", "child": {"secret": "child secret"}}),
+            (LinkedRecord, {"secret": "secret data", "source": {"secret": "source secret"}}),
+            (PlainValidatedRecord, {"secret": "secret data"}),
+            (TaggedSecretRecord, {"secret": "secret data"}),
+            (OmittableRecord, {"secret": "secret data"}),
+            (OmittableRecord, {}),
+            (
+                ReplacedSchemaRecord,
+                {"secret": "secret data", "password": "secret data", "lookup_index": "sample"},
+            ),
+        ],
+        ids=[
+            "text",
+            "optional",
+            "date",
+            "strict",
+            "normalized",
+            "blind-index",
+            "nested",
+            "mutual",
+            "plain-validator",
+            "tagged-union",
+            "omittable",
+            "omitted",
+            "replaced-schema",
+        ],
+    )
+    async def test_dumped_model_reloads(
+        self, asynchronous: bool, record: type[BaseModel], data: dict[str, object]
+    ):
+        """Test that a model built from another's dump holds the same processed values and opens the same."""
+
+        original = await build(record, asynchronous, **data)
+
+        reloaded = await build(record, asynchronous, **original.model_dump())
+
+        assert reloaded == original
+        assert await decrypt(reloaded, asynchronous) == await decrypt(original, asynchronous)
+
+    @ASYNC_PATHS
+    @pytest.mark.parametrize("record", [FrozenRecord, FrozenFieldsRecord], ids=["model", "fields"])
+    async def test_frozen_fields_processed(self, asynchronous: bool, record: type[BaseModel]):
+        """Test that frozen fields are processed, reload and decrypt, and still refuse assignment."""
+
+        original = await build(
+            record, asynchronous, secret="secret data", password="secret data", lookup_index="sample"
+        )
+
+        reloaded = await build(record, asynchronous, **original.model_dump())
+
+        assert isinstance(original.secret, EncryptedValue)
+        assert isinstance(original.password, HashedValue)
+        assert isinstance(original.lookup_index, BlindIndexValue)
+        assert reloaded == original
+        assert (await decrypt(reloaded, asynchronous)).secret == "secret data"
+
+        for field_name in record.model_fields:
+            with pytest.raises(ValidationError, match="frozen"):
+                setattr(reloaded, field_name, "other data")
+
+        assert reloaded.secret == "secret data"
+
+    async def test_dumped_root_model_reloads(self):
+        """Test that a root model built from another's dump opens to the original value."""
+
+        reloaded = RootSecretRecord.model_validate(RootSecretRecord("secret data").model_dump())
+
+        assert reloaded.decrypt_data().root == "secret data"
+
+    async def test_strict_json_input_processed(self):
+        """Test that a strict encrypted date still reads the text JSON holds a date as."""
+
+        record = StrictJoinedRecord.model_validate_json('{"joined_on": "1990-05-04"}')
+
+        assert isinstance(record.joined_on, EncryptedValue)
+        assert record.decrypt_data().joined_on == date(1990, 5, 4)
+
+    async def test_stored_text_reloads_once_named(self):
+        """Test that ciphertext read back from JSON opens once it is named as an encrypted value."""
+
+        stored = json.loads(EncryptedRecord(secret="secret data").model_dump_json())
+
+        reloaded = EncryptedRecord(secret=EncryptedValue(stored["secret"]))
+
+        assert reloaded.decrypt_data().secret == "secret data"
+
+    async def test_base64_json_reloads_once_named(self, fake_sync_kms: FakeSyncKMSClient):
+        """Test that AWS ciphertext and a blind index read back from base64 JSON reload once named."""
+
+        original = Base64Record(secret="secret data", lookup_index="sample")
+        stored = json.loads(original.model_dump_json())
+
+        reloaded = Base64Record(
+            secret=EncryptedValue(base64.urlsafe_b64decode(stored["secret"])),
+            lookup_index=BlindIndexValue(base64.urlsafe_b64decode(stored["lookup_index"])),
+        )
+
+        assert reloaded == original
+        assert reloaded.decrypt_data().secret == "secret data"
+
+    @LATER_NAMED_HOLDERS
+    async def test_later_named_type_reloads(self, holder: TypeAdapter[object], held: str):
+        """Test that a holder built before its model's field resolved keeps the field's ciphertext."""
+
+        original = holder.validate_json(held % '"secret data"')
+
+        assert holder.validate_python(holder.dump_python(original)) == original
+
+    @LATER_NAMED_HOLDERS
+    async def test_later_named_type_hides_input(self, holder: TypeAdapter[object], held: str):
+        """Test that a holder built before its model's field resolved hides the value the field refuses."""
+
+        with pytest.raises(ValidationError) as refused:
+            holder.validate_python(json.loads(held % "1234"))
+
+        field_errors = [details for details in refused.value.errors() if "secret" in details["loc"]]
+
+        assert field_errors
+        assert "1234" not in repr(field_errors)
+
+    async def test_plain_validator_hides_input(self):
+        """Test that an encrypted field checked by a plain validator hides the value it refuses."""
+
+        with pytest.raises(ValidationError) as refused:
+            PlainValidatedRecord(secret="secret data past the limit")
+
+        assert "secret data" not in repr(refused.value.errors())
+
+    @pytest.mark.parametrize("from_json", [False, True], ids=["python", "json"])
+    @pytest.mark.parametrize(
+        ("holder", "held"),
+        [
+            (TypeAdapter(QuotedAliasRecord), '{"secret": "secret data"}'),
+            (TypeAdapter(NewTypeRecord), '{"secret": "secret data"}'),
+            (TypeAdapter(BoundedRecord), '{"secret": "secret data"}'),
+            (QUOTED_ADAPTER, '[{"secret": "secret data"}]'),
+        ],
+        ids=["quoted-alias", "new-type", "bounded-type-variable", "recursive-quoted-alias"],
+    )
+    async def test_hidden_marker_refused(self, holder: TypeAdapter[object], held: str, from_json: bool):
+        """Test that a field whose marker processing cannot see is refused instead of kept in the clear."""
+
+        with pytest.raises(TypeError, match="'secret' of .* is marked Encrypted"):
+            if from_json:
+                holder.validate_json(held)
+            else:
+                holder.validate_python(json.loads(held))
+
+    @pytest.mark.parametrize("hidden", [NewSecret, QuotedSecret], ids=["new-type", "quoted-alias"])
+    @pytest.mark.parametrize(
+        "annotation",
+        [
+            SkipValidation(),
+            ValidateAs(str, str),
+            PlainValidator(str),
+            GetPydanticSchema(
+                lambda source, handler: custom_error_schema(
+                    handler(source), "refused", custom_error_message="Refused"
+                )
+            ),
+        ],
+        ids=["skip-validation", "validate-as", "plain-validator", "custom-error"],
+    )
+    async def test_hidden_marker_refused_under_replaced_schema(self, hidden: object, annotation: object):
+        """Test that a hidden marker is refused when an annotation replaces or wraps the schema holding it."""
+
+        class ReplacedRecord(BaseModel):
+            """Model replacing the schema of its marked field."""
+
+            secret: Annotated[hidden, annotation]
+
+        with pytest.raises(TypeError, match="'secret' of ReplacedRecord is marked Encrypted"):
+            ReplacedRecord(secret="secret data")
+
+    async def test_declared_serializer_applied_once_decrypted(self):
+        """Test that a serializer declared before the marker gets the decrypted value and never ciphertext."""
+
+        record = SerializedRecord(secret="secret data")
+
+        assert record.model_dump()["secret"] == record.secret
+        assert record.decrypt_data().model_dump() == {"secret": "SECRET DATA"}
+
+    async def test_hidden_marker_refused_by_async_init(self):
+        """Test that async construction refuses a field whose marker processing cannot see."""
+
+        with pytest.raises(TypeError, match="'secret' of .* is marked Encrypted"):
+            await QuotedAliasRecord.async_init(secret="secret data")
+
+    @pytest.mark.parametrize(
+        ("container", "value"),
+        [
+            (list[Annotated[str, Encrypted]], ["secret data"]),
+            (deque[Annotated[str, Encrypted]], ["secret data"]),
+            (tuple[int, Annotated[str, Encrypted]], [1, "secret data"]),
+            (dict[str, Annotated[str, Encrypted]], {"first": "secret data"}),
+            (OrderedDict[str, Annotated[str, Encrypted]], {"first": "secret data"}),
+            (Counter[Annotated[str, Encrypted]], {"secret data": 1}),
+            (Annotated[str, Encrypted] | list[Annotated[str, Encrypted]], "secret data"),
+        ],
+        ids=["list", "deque", "tuple", "dict", "ordered-dict", "counter", "field-and-items"],
+    )
+    async def test_marked_container_items_refused(self, container: object, value: object):
+        """Test that a marker on a container's items is refused instead of leaving them in the clear."""
+
+        class ContainerRecord(BaseModel):
+            """Model marking the items of the container under test."""
+
+            secrets: container
+
+        with pytest.raises(TypeError, match="'secrets' of ContainerRecord marks the items"):
+            ContainerRecord(secrets=value)
+
+    @ASYNC_PATHS
+    async def test_text_resembling_ciphertext_encrypted(self, asynchronous: bool):
+        """Test that plain text or bytes spelling a genuine ciphertext are encrypted like any other value."""
+
+        sealed = bytes(AnyEncryptedRecord(data="secret data").data)
+
+        for lookalike in (sealed, sealed.decode("ascii")):
+            record = await build(AnyEncryptedRecord, asynchronous, data=lookalike)
+
+            assert record.data != sealed
+            assert (await decrypt(record, asynchronous)).data == lookalike
+
+    @ASYNC_PATHS
+    async def test_text_resembling_hash_hashed(self, asynchronous: bool):
+        """Test that plain text spelling a genuine hash is hashed like any other value."""
+
+        hashed = bytes(HashedRecord(password="secret data").password)
+
+        record = await build(HashedRecord, asynchronous, password=hashed.decode("ascii"))
+
+        assert isinstance(record.password, HashedValue)
+        assert record.password != hashed
+
+    async def test_value_processed_for_other_marker_encrypted(self):
+        """Test that a hash given to an encrypted field is encrypted rather than kept."""
+
+        hashed = HashedRecord(password="secret data").password
+
+        record = EncryptedRecord(secret=hashed)
+
+        assert isinstance(record.secret, EncryptedValue)
+        assert record.decrypt_data().secret == hashed.decode("ascii")
+
+    @pytest.mark.parametrize(
+        ("record", "data"),
+        [
+            (NormalizedSecretRecord, {"secret": "secret data past the limit"}),
+            (JoinedRecord, {"joined_on": "secret data"}),
+            (ExtendedRecord, {"password": "secret data", "secret": "secret data"}),
+        ],
+        ids=["constraint", "type", "missing-sibling"],
+    )
+    @pytest.mark.parametrize("from_json", [False, True], ids=["python", "json"])
+    async def test_error_message_hides_input(
+        self, record: type[BaseModel], data: dict[str, str], from_json: bool
+    ):
+        """Test that a refused model's message leaves out the values it was given."""
+
+        with pytest.raises(ValidationError) as refused:
+            if from_json:
+                record.model_validate_json(json.dumps(data))
+            else:
+                record.model_validate(data)
+
+        assert "secret data" not in str(refused.value)
+
+    @pytest.mark.parametrize(
+        ("secret", "error_type", "message"),
+        [
+            ("secret data past the limit", "string_too_long", "String should have at most 20 characters"),
+            ("secret data\n", "unprintable", "Text must be printable"),
+        ],
+        ids=["built-in", "custom"],
+    )
+    async def test_marked_field_hides_input_from_outer_schema(
+        self, secret: str, error_type: str, message: str
+    ):
+        """Test that a schema holding the model gets each error's type, place and message, but not the value."""
+
+        with pytest.raises(ValidationError) as refused:
+            TypeAdapter(list[NormalizedSecretRecord]).validate_python([{"secret": secret}])
+
+        (details,) = refused.value.errors()
+
+        assert (details["type"], details["loc"], details["msg"]) == (error_type, (0, "secret"), message)
+        assert "secret data" not in repr(details)
+        assert "secret data" not in str(refused.value)
+
     async def test_inherited_fields_processed(self):
         """Test that a subclass encrypts and hashes the annotated fields it declares beside inherited ones."""
 
@@ -347,6 +695,16 @@ class TestSecureModel:
         MixedRecord(name="sample name", secret="secret data", password="secret", lookup_index="sample")
 
         assert requested == [(Encrypted,), (Hashed,), (BlindIndex,)]
+
+    async def test_unmarked_field_validates_without_lookup(self, monkeypatch: pytest.MonkeyPatch):
+        """Test that validating an unmarked field behind a plain validator looks up no annotations."""
+
+        lookup = Mock()
+        monkeypatch.setattr("pydantic_encryption.models.base.collect_annotated_fields", lookup)
+
+        UnmarkedValidatedRecord(name="sample name")
+
+        lookup.assert_not_called()
 
     @pytest.mark.parametrize(
         ("record", "data", "phase", "expected_type"),

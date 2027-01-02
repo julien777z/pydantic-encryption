@@ -1,16 +1,30 @@
 import asyncio
 import contextvars
 import sys
-from collections.abc import Coroutine, Mapping
-from typing import ClassVar, Never, Self
+from collections.abc import Callable, Coroutine, Iterator, Mapping
+from functools import partial
+from typing import ClassVar, Final, LiteralString, Never, Self, cast
 
-from pydantic_super_model import AnnotatedFieldInfo, SuperModelMixin, SuperModelPydanticMixin
+from pydantic import MISSING
+from pydantic import BaseModel as PydanticBaseModel
+from pydantic import ConfigDict, GetCoreSchemaHandler, ValidationError, ValidatorFunctionWrapHandler
+from pydantic_core import ErrorDetails, InitErrorDetails, PydanticCustomError
+from pydantic_core.core_schema import CoreSchema, json_or_python_schema, no_info_wrap_validator_function
+from pydantic_super_model import (
+    AnnotatedFieldInfo,
+    SuperModelMixin,
+    SuperModelPydanticMixin,
+    collect_annotated_fields,
+    find_annotation_match,
+)
 
 from pydantic_encryption.adapters.base import BlindIndexAdapter, EncryptionAdapter
 from pydantic_encryption.adapters.blind_index.factory import resolve_blind_index_key
 from pydantic_encryption.adapters.hashing.argon2 import Argon2Adapter
 from pydantic_encryption.adapters.registry import configured_encryption_backend, get_blind_index_backend
 from pydantic_encryption.context import derive_field_context
+from pydantic_encryption.marked_schema import schema_markers
+from pydantic_encryption.models.schema_marker import SchemaMarker
 from pydantic_encryption.normalization import normalize_value
 from pydantic_encryption.serialization import async_decode_value, decode_value, encode_value
 from pydantic_encryption.types import (
@@ -19,13 +33,18 @@ from pydantic_encryption.types import (
     Encrypted,
     EncryptedValue,
     EncryptionMethod,
+    FieldMarker,
     Hashed,
+    TaggedBytes,
 )
 
 if sys.version_info >= (3, 14):
     import annotationlib
 
 __all__ = ["BaseModel", "SecureModel"]
+
+FIELD_MARKERS: Final[tuple[type[FieldMarker], ...]] = (Encrypted, Hashed, BlindIndex)
+HIDDEN_INPUT: Final[str] = "<hidden>"
 
 deferred_models: contextvars.ContextVar[list["SecureModel"] | None] = contextvars.ContextVar(
     "deferred_models", default=None
@@ -50,12 +69,122 @@ def unparametrized(owner: type) -> type:
     return origin if isinstance(origin, type) else owner
 
 
+def hide_error_input(details: ErrorDetails) -> InitErrorDetails:
+    """Return one validation error with its input hidden."""
+
+    hidden = InitErrorDetails(
+        type=details["type"], loc=details["loc"], input=HIDDEN_INPUT, ctx=details.get("ctx", {})
+    )
+
+    if "url" not in details:
+        hidden["type"] = PydanticCustomError(
+            cast(LiteralString, details["type"]), cast(LiteralString, details["msg"]), details.get("ctx")
+        )
+
+    return hidden
+
+
+def keep_processed_value(
+    processed_types: tuple[type[TaggedBytes], ...], value: object, handler: ValidatorFunctionWrapHandler
+) -> object:
+    """Keep a value already processed for its field, and validate any other without showing it in errors."""
+
+    if isinstance(value, processed_types):
+        return value
+
+    try:
+        return handler(value)
+    except ValidationError as error:
+        line_errors = [hide_error_input(details) for details in error.errors()]
+
+        raise ValidationError.from_exception_data(error.title, line_errors, hide_input=True) from None
+
+
+def keep_marked_value(
+    model: type["SecureModel"], field_name: str, value: object, handler: ValidatorFunctionWrapHandler
+) -> object:
+    """Keep a value already processed for the field's markers, read from the model once it is built."""
+
+    processed_types = tuple(
+        marker.processed_type
+        for marker in FIELD_MARKERS
+        if field_name in collect_annotated_fields(model, marker)
+    )
+
+    if not processed_types:
+        return handler(value)
+
+    return keep_processed_value(processed_types, value, handler)
+
+
+def keep_processed_first(
+    schema: CoreSchema, handler: GetCoreSchemaHandler, model: type["BaseModel"], field_name: str
+) -> CoreSchema:
+    """Return a field's schema, keeping a processed value ahead of everything the field declares."""
+
+    if schema["type"] == "default":
+        schema["schema"] = keep_processed_first(schema["schema"], handler, model, field_name)
+
+        return schema
+
+    markers = tuple(schema_markers(schema, handler))
+
+    if markers:
+        model._unchecked_markers[field_name] = partial(schema_markers, schema, handler)
+
+    own_types = {marker.processed_type for marker in markers if not marker.in_container}
+    fields_complete = model.__pydantic_fields_complete__
+
+    if fields_complete:
+        annotation = model.model_fields[field_name].rebuild_annotation()
+
+        own_types |= {
+            marker.processed_type
+            for marker in FIELD_MARKERS
+            if find_annotation_match(annotation, (marker,)) is not None
+        }
+
+    processed_types = tuple(processed_type for processed_type in own_types if processed_type is not None)
+
+    if not fields_complete and (not own_types or None in own_types):
+        keep_value = partial(keep_marked_value, model, field_name)
+    elif processed_types:
+        keep_value = partial(keep_processed_value, processed_types)
+    else:
+        return schema
+
+    return json_or_python_schema(
+        json_schema=schema,
+        python_schema=no_info_wrap_validator_function(keep_value, schema),
+    )
+
+
+def keep_processed_fields(
+    schema: CoreSchema, handler: GetCoreSchemaHandler, model: type["BaseModel"]
+) -> None:
+    """Keep processed values in every marked field of a model's schema."""
+
+    if schema["type"] == "model-fields":
+        for field_name, field_schema in schema["fields"].items():
+            field_schema["schema"] = keep_processed_first(field_schema["schema"], handler, model, field_name)
+    elif schema["type"] == "model" and schema.get("root_model"):
+        schema["schema"] = keep_processed_first(schema["schema"], handler, model, "root")
+    elif (
+        schema["type"] == "model"
+        or schema["type"] == "function-before"
+        or schema["type"] == "function-wrap"
+        or schema["type"] == "function-after"
+    ):
+        keep_processed_fields(schema["schema"], handler, model)
+
+
 class SecureModel(SuperModelMixin):
     """Base class for encryptable and hashable models."""
 
     _encryption_method: ClassVar[EncryptionMethod | None] = None
     _encryption_key: ClassVar[str | None] = None
     _blind_index_key: ClassVar[str | None] = None
+    _unchecked_markers: ClassVar[dict[str, Callable[[], Iterator[SchemaMarker]]]] = {}
 
     def __init_subclass__(
         cls,
@@ -82,12 +211,12 @@ class SecureModel(SuperModelMixin):
 
     @staticmethod
     def nonempty_field_values(fields: dict[str, AnnotatedFieldInfo]) -> dict[str, object]:
-        """Extract raw values from annotated field info, dropping ``None`` entries."""
+        """Extract raw values from annotated field info, dropping ``None`` and missing entries."""
 
         return {
             field_name: annotated_field.value
             for field_name, annotated_field in fields.items()
-            if annotated_field.value is not None
+            if annotated_field.value is not None and annotated_field.value is not MISSING
         }
 
     @staticmethod
@@ -150,14 +279,19 @@ class SecureModel(SuperModelMixin):
 
         return tasks
 
+    def store_field_value(self, field_name: str, value: object) -> None:
+        """Store the value processing a field gave it."""
+
+        setattr(self, field_name, value)
+
     async def async_apply(self, items: list[tuple[str, Coroutine[object, Never, object]]]) -> None:
-        """Await each coroutine under a TaskGroup and ``setattr`` its result onto ``self``."""
+        """Await each coroutine under a TaskGroup and store its result in the field it is named for."""
 
         async with asyncio.TaskGroup() as tg:
             tasks = [(name, tg.create_task(coro)) for name, coro in items]
 
         for name, task in tasks:
-            setattr(self, name, task.result())
+            self.store_field_value(name, task.result())
 
     @classmethod
     def declaring_class(cls, field_name: str) -> type:
@@ -190,8 +324,7 @@ class SecureModel(SuperModelMixin):
             if isinstance(value, EncryptedValue):
                 continue
 
-            setattr(
-                self,
+            self.store_field_value(
                 field_name,
                 backend.encrypt(encode_value(value), key=key, associated_data=self.field_context(field_name)),
             )
@@ -200,13 +333,13 @@ class SecureModel(SuperModelMixin):
         """Hash fields annotated with ``Hashed`` in-place."""
 
         for field_name, value in self.collect_hash_fields().items():
-            setattr(self, field_name, Argon2Adapter.hash(value))
+            self.store_field_value(field_name, Argon2Adapter.hash(value))
 
     def blind_index_data(self) -> None:
         """Compute blind indexes for fields annotated with ``BlindIndex`` in-place."""
 
         for field_name, backend, value, key_bytes in self.collect_blind_index_tasks():
-            setattr(self, field_name, backend.compute_blind_index(value, key_bytes))
+            self.store_field_value(field_name, backend.compute_blind_index(value, key_bytes))
 
     def decrypt_data(self) -> Self:
         """Decrypt all ``Encrypted`` fields in-place and return ``self`` for chaining."""
@@ -220,7 +353,7 @@ class SecureModel(SuperModelMixin):
 
         for field_name, value in self.text_field_values(fields).items():
             plaintext = backend.decrypt(value, key=key, associated_data=self.field_context(field_name))
-            setattr(self, field_name, decode_value(plaintext))
+            self.store_field_value(field_name, decode_value(plaintext))
 
         return self
 
@@ -298,8 +431,40 @@ class SecureModel(SuperModelMixin):
 
         return True
 
+    @classmethod
+    def assert_markers_found(cls) -> None:
+        """Refuse a model holding a marker that processing would miss, leaving its value in the clear."""
+
+        if not cls._unchecked_markers:
+            return
+
+        for field_name, read_markers in cls._unchecked_markers.items():
+            schema_types: dict[bool, set[type[TaggedBytes] | None]] = {True: set(), False: set()}
+
+            for schema_marker in read_markers():
+                schema_types[schema_marker.in_container].add(schema_marker.processed_type)
+
+            for marker in FIELD_MARKERS:
+                if marker.processed_type in schema_types[True]:
+                    raise TypeError(
+                        f"Field {field_name!r} of {cls.__name__} marks the items of a container with "
+                        f"{marker.__name__}, which processes none of them. The marker belongs on the field."
+                    )
+
+                is_marked = marker.processed_type in schema_types[False]
+
+                if is_marked and field_name not in collect_annotated_fields(cls, marker):
+                    raise TypeError(
+                        f"Field {field_name!r} of {cls.__name__} is marked {marker.__name__} through an "
+                        "annotation that hides the marker from processing. Put the marker on the field itself."
+                    )
+
+        cls._unchecked_markers = {}
+
     def default_post_init(self) -> None:
         """Post-initialization hook that runs sync encrypt + hash + blind-index."""
+
+        self.assert_markers_found()
 
         if self.defer_crypto():
             return
@@ -319,6 +484,33 @@ class SecureModel(SuperModelMixin):
 
 class BaseModel(SuperModelPydanticMixin, SecureModel):
     """Pydantic base model with automatic encryption, hashing, and blind indexing."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    @classmethod
+    def __get_pydantic_core_schema__(
+        cls, source: type[PydanticBaseModel], handler: GetCoreSchemaHandler
+    ) -> CoreSchema:
+        """Return the model's schema, keeping processed values ahead of everything a marked field declares."""
+
+        schema = handler(source)
+
+        if not cls.__pydantic_complete__:
+            cls._unchecked_markers = {}
+            keep_processed_fields(schema, handler, cls)
+
+        return schema
+
+    def store_field_value(self, field_name: str, value: object) -> None:
+        """Store the value processing a field gave it, in a frozen field too."""
+
+        if not (self.model_config.get("frozen") or type(self).model_fields[field_name].frozen):
+            super().store_field_value(field_name, value)
+
+            return
+
+        object.__setattr__(self, field_name, value)
+        self.model_fields_set.add(field_name)
 
     def model_post_init(self, context: object, /) -> None:
         """Encrypt, hash, and blind-index fields once validation completes."""
